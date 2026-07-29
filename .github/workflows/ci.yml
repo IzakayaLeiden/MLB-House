@@ -777,7 +777,11 @@ jobs:
               (evidence / "ci-required-check.json").write_text(json.dumps({"valid": not errors, "errors": errors}, sort_keys=True) + "\n")
           except Exception as error:
               errors.append(f"unable to write required check: {type(error).__name__}: {error}")
-          if errors: raise SystemExit("\n".join(errors))
+          if errors:
+              for error in errors:
+                  escaped = error.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+                  print(f"::error title=Windows evidence gap::{escaped}")
+              raise SystemExit("\n".join(errors))
           PY
       - name: Upload Windows pass-3 evidence
         if: always()
