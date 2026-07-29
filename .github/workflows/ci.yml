@@ -95,7 +95,7 @@ jobs:
           def snapshot():
               modules = []
               for name in MODULES:
-                  tree = ast.parse(Path(name).read_text(), filename=name)
+                  tree = ast.parse(Path(name).read_text(encoding="utf-8"), filename=name)
                   classes = []
                   for node in tree.body:
                       if not isinstance(node, ast.ClassDef) or node.name.startswith("_"):
@@ -258,7 +258,7 @@ jobs:
           def public_contract():
               modules = []
               for name in CONTRACT_MODULES:
-                  tree = ast.parse(Path(name).read_text(), filename=name)
+                  tree = ast.parse(Path(name).read_text(encoding="utf-8"), filename=name)
                   classes = []
                   for node in tree.body:
                       if not isinstance(node, ast.ClassDef) or node.name.startswith("_"):
@@ -283,7 +283,7 @@ jobs:
                   return ([f"{path}: length {len(left)} != {len(right)}"] if len(left) != len(right) else []) + sum((differences(a, b, f"{path}[{index}]") for index, (a, b) in enumerate(zip(left, right)) if a != b), [])
               return [f"{path}: value changed"] if left != right else []
           try:
-              pre = json.loads((evidence / "public-contract-pre.json").read_text())
+              pre = json.loads((evidence / "public-contract-pre.json").read_text(encoding="utf-8"))
               post = public_contract()
               (evidence / "public-contract-post.json").write_text(json.dumps(post, sort_keys=True) + "\n")
               mismatch = differences(pre, post)
@@ -305,7 +305,7 @@ jobs:
 
           workflow_path = Path(".github/workflows/ci.yml")
           try:
-              workflow = safe_load(workflow_path.read_text())
+              workflow = safe_load(workflow_path.read_text(encoding="utf-8"))
               if not isinstance(workflow, dict):
                   raise TypeError("workflow root is not a mapping")
               runs = []
@@ -443,7 +443,7 @@ jobs:
               )
           for path in test_paths:
               try:
-                  tree = ast.parse(path.read_text())
+                  tree = ast.parse(path.read_text(encoding="utf-8"))
                   direct, modules = imported_store_names(tree)
                   functions = {node.name: node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
                   def touches(node, seen=frozenset()):
@@ -554,7 +554,7 @@ jobs:
                       and func.value.id in modules and func.attr in modules[func.value.id])
           for path in (*test_paths, *source_paths):
               try:
-                  tree = ast.parse(path.read_text())
+                  tree = ast.parse(path.read_text(encoding="utf-8"))
                   direct_stores, dataset_modules = imported_store_names(tree)
                   unresolved_aliases = unresolved_dataset_aliases(tree, direct_stores, dataset_modules)
                   direct_executors, executor_modules = executor_aliases(tree)
@@ -644,9 +644,9 @@ jobs:
           def contract_digest(value):
               return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
           try:
-              pre = json.loads((evidence / "public-contract-pre.json").read_text())
-              post = json.loads((evidence / "public-contract-post.json").read_text())
-              compare = json.loads((evidence / "public-contract-compare.json").read_text())
+              pre = json.loads((evidence / "public-contract-pre.json").read_text(encoding="utf-8"))
+              post = json.loads((evidence / "public-contract-post.json").read_text(encoding="utf-8"))
+              compare = json.loads((evidence / "public-contract-compare.json").read_text(encoding="utf-8"))
               if not contract_payload(pre) or not contract_payload(post):
                   errors.append("invalid public contract snapshot schema")
               elif (not isinstance(compare, dict) or set(compare) != {"schemaVersion", "kind", "preSha256", "postSha256", "equal", "mismatches"} or type(compare["schemaVersion"]) is not int or compare["schemaVersion"] != 1 or compare["kind"] != "public-contract-compare" or any(not isinstance(compare[key], str) or len(compare[key]) != 64 or any(character not in "0123456789abcdef" for character in compare[key]) for key in ("preSha256", "postSha256")) or type(compare["equal"]) is not bool or not isinstance(compare["mismatches"], list) or any(not isinstance(item, str) or not item for item in compare["mismatches"]) or compare["preSha256"] != contract_digest(pre) or compare["postSha256"] != contract_digest(post) or compare["equal"] is not True or compare["mismatches"] or pre != post):
@@ -664,7 +664,7 @@ jobs:
               return isinstance(value, list) and all(type(item) is str for item in value)
           for name, (kind, required) in schemas.items():
               try:
-                  payload = json.loads((evidence / name).read_text())
+                  payload = json.loads((evidence / name).read_text(encoding="utf-8"))
                   payloads[name] = payload
                   if not isinstance(payload, dict) or set(payload) != required:
                       invalid(f"invalid audit keys: {name}")
@@ -829,7 +829,7 @@ jobs:
           def snapshot():
               modules = []
               for name in MODULES:
-                  tree = ast.parse(Path(name).read_text(), filename=name)
+                  tree = ast.parse(Path(name).read_text(encoding="utf-8"), filename=name)
                   classes = []
                   for node in tree.body:
                       if not isinstance(node, ast.ClassDef) or node.name.startswith("_"):
@@ -970,7 +970,7 @@ jobs:
           def public_contract():
               modules = []
               for name in CONTRACT_MODULES:
-                  tree = ast.parse(Path(name).read_text(), filename=name)
+                  tree = ast.parse(Path(name).read_text(encoding="utf-8"), filename=name)
                   classes = []
                   for node in tree.body:
                       if not isinstance(node, ast.ClassDef) or node.name.startswith("_"):
@@ -995,7 +995,7 @@ jobs:
                   return ([f"{path}: length {len(left)} != {len(right)}"] if len(left) != len(right) else []) + sum((differences(a, b, f"{path}[{index}]") for index, (a, b) in enumerate(zip(left, right)) if a != b), [])
               return [f"{path}: value changed"] if left != right else []
           try:
-              pre = json.loads((evidence / "public-contract-pre.json").read_text())
+              pre = json.loads((evidence / "public-contract-pre.json").read_text(encoding="utf-8"))
               post = public_contract()
               (evidence / "public-contract-post.json").write_text(json.dumps(post, sort_keys=True) + "\n")
               mismatch = differences(pre, post)
@@ -1017,7 +1017,7 @@ jobs:
 
           workflow_path = Path(".github/workflows/ci.yml")
           try:
-              workflow = safe_load(workflow_path.read_text())
+              workflow = safe_load(workflow_path.read_text(encoding="utf-8"))
               if not isinstance(workflow, dict):
                   raise TypeError("workflow root is not a mapping")
               runs = []
@@ -1155,7 +1155,7 @@ jobs:
               )
           for path in test_paths:
               try:
-                  tree = ast.parse(path.read_text())
+                  tree = ast.parse(path.read_text(encoding="utf-8"))
                   direct, modules = imported_store_names(tree)
                   functions = {node.name: node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
                   def touches(node, seen=frozenset()):
@@ -1266,7 +1266,7 @@ jobs:
                       and func.value.id in modules and func.attr in modules[func.value.id])
           for path in (*test_paths, *source_paths):
               try:
-                  tree = ast.parse(path.read_text())
+                  tree = ast.parse(path.read_text(encoding="utf-8"))
                   direct_stores, dataset_modules = imported_store_names(tree)
                   unresolved_aliases = unresolved_dataset_aliases(tree, direct_stores, dataset_modules)
                   direct_executors, executor_modules = executor_aliases(tree)
@@ -1356,9 +1356,9 @@ jobs:
           def contract_digest(value):
               return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
           try:
-              pre = json.loads((evidence / "public-contract-pre.json").read_text())
-              post = json.loads((evidence / "public-contract-post.json").read_text())
-              compare = json.loads((evidence / "public-contract-compare.json").read_text())
+              pre = json.loads((evidence / "public-contract-pre.json").read_text(encoding="utf-8"))
+              post = json.loads((evidence / "public-contract-post.json").read_text(encoding="utf-8"))
+              compare = json.loads((evidence / "public-contract-compare.json").read_text(encoding="utf-8"))
               if not contract_payload(pre) or not contract_payload(post):
                   errors.append("invalid public contract snapshot schema")
               elif (not isinstance(compare, dict) or set(compare) != {"schemaVersion", "kind", "preSha256", "postSha256", "equal", "mismatches"} or type(compare["schemaVersion"]) is not int or compare["schemaVersion"] != 1 or compare["kind"] != "public-contract-compare" or any(not isinstance(compare[key], str) or len(compare[key]) != 64 or any(character not in "0123456789abcdef" for character in compare[key]) for key in ("preSha256", "postSha256")) or type(compare["equal"]) is not bool or not isinstance(compare["mismatches"], list) or any(not isinstance(item, str) or not item for item in compare["mismatches"]) or compare["preSha256"] != contract_digest(pre) or compare["postSha256"] != contract_digest(post) or compare["equal"] is not True or compare["mismatches"] or pre != post):
@@ -1376,7 +1376,7 @@ jobs:
               return isinstance(value, list) and all(type(item) is str for item in value)
           for name, (kind, required) in schemas.items():
               try:
-                  payload = json.loads((evidence / name).read_text())
+                  payload = json.loads((evidence / name).read_text(encoding="utf-8"))
                   payloads[name] = payload
                   if not isinstance(payload, dict) or set(payload) != required:
                       invalid(f"invalid audit keys: {name}")
