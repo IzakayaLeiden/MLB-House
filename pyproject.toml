@@ -1,0 +1,40 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mlb-predictor"
+version = "0.1.0"
+description = "Deterministic MLB game prediction CLI"
+requires-python = ">=3.12,<3.13"
+license = { text = "MIT" }
+authors = [{ name = "MLB Predictor Contributors" }]
+dependencies = [
+  "httpx>=0.28,<0.29",
+  "tzdata>=2025.1",
+  "tzlocal>=5.3,<6",
+]
+
+[project.optional-dependencies]
+training = [
+  "pyarrow>=19,<20",
+  "scikit-learn>=1.6,<1.7",
+]
+test = [
+  "pytest>=8.3,<9",
+  "mypy>=1.15,<2",
+  "ruff>=0.11,<1",
+]
+
+[project.scripts]
+mlb-predict = "mlb_predictor.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mlb_predictor"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100

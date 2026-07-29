@@ -1,0 +1,37 @@
+# Python and local tooling
+__pycache__/
+*.py[cod]
+*.so
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Build outputs
+/build/
+/dist/
+*.egg-info/
+
+# Generated observations, datasets, and run receipts.  Versioned fixtures remain visible.
+/data/*
+!/data/fixtures/
+!/data/fixtures/**
+/artifacts/*
+/.mlb-predictor/
+!/artifacts/promoted/
+!/artifacts/promoted/**
+
+# Promoted runtime resources are release inputs, not generated throwaways.
+!/src/mlb_predictor/resources/
+!/src/mlb_predictor/resources/model/
+!/src/mlb_predictor/resources/model/**
+
+# Local state
+.env
+.env.*
+!.env.example
+/.gjc/

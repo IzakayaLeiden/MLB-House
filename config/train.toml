@@ -1,0 +1,20 @@
+# 학습 계약은 코드에 봉인되어 있다: window=3,5,8; bundle=T,TC,TS,TCS;
+# C=0.01,0.1,1,10; 12자리 반올림 동률은 bundle→window→C→candidate ID 순서.
+# 이 로더는 알 수 없는 키를 거부하므로 위 후보 값은 활성 TOML 키가 아니다.
+holdout_season = 2025
+
+[api]
+base_url = "https://statsapi.mlb.com/api"
+sport_id = 1
+
+[api.retry]
+max_retries = 3
+timeout_seconds = 30.0
+
+[features]
+canonical_timezone = "America/New_York"
+schema_version = 1
+
+[model]
+random_state = 20260724
+epsilon = 1e-15
