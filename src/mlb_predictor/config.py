@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass, field
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .contracts import EXCLUDED_GAME_TYPES, INCLUDED_GAME_TYPES
@@ -34,8 +35,15 @@ class ApiConfig:
     retry: RetryConfig = field(default_factory=RetryConfig)
 
     def __post_init__(self) -> None:
-        if not self.base_url.startswith("https://"):
-            raise ConfigurationError("api.base_url must use HTTPS")
+        parsed = urlparse(self.base_url)
+        loopback_http = (
+            parsed.scheme == "http"
+            and parsed.hostname in {"127.0.0.1", "::1", "localhost"}
+            and parsed.username is None
+            and parsed.password is None
+        )
+        if parsed.scheme != "https" and not loopback_http:
+            raise ConfigurationError("api.base_url must use HTTPS or explicit loopback HTTP")
         if self.sport_id != 1:
             raise ConfigurationError("api.sport_id must be 1 for MLB")
 

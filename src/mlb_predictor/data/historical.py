@@ -29,6 +29,10 @@ class ObservationReceipt(Protocol):
     def observation_id(self) -> str: ...
 
 
+class HistoricalDuplicateConflictError(ValueError):
+    """Conflicting decided records share one MLB game identifier."""
+
+
 @dataclass(frozen=True, slots=True)
 class HistoricalGame:
     """A decided MLB game, normalized directly from a hydrated schedule response."""
@@ -200,7 +204,9 @@ def parse_historical_schedule(
                 canonical[game.game_pk] = game
                 continue
             if not _same_decided_game(prior, game):
-                raise ValueError(f"conflicting duplicate gamePk: {game.game_pk}")
+                raise HistoricalDuplicateConflictError(
+                    f"conflicting duplicate gamePk: {game.game_pk}"
+                )
     return tuple(
         sorted(canonical.values(), key=lambda game: (game.official_start_utc, game.game_pk))
     )

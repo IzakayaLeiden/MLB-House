@@ -3,46 +3,79 @@
 from __future__ import annotations
 
 import argparse
-import os
+import importlib
 import sys
 from collections.abc import Sequence
-from datetime import date, datetime
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from datetime import date
+from pathlib import Path
+from typing import Never
+from urllib.parse import urlparse
+from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from .config import PredictorConfig, load_config
 from .errors import MlbPredictorError
 from .prediction.service import PredictionService
-from .presentation import PresentedPrediction, write_no_games, write_predictions
+from .presentation import write_no_games, write_predictions
 
 
-def build_prediction_service(config: PredictorConfig) -> PredictionService:
+class CliUsageError(MlbPredictorError):
+    """A command-line invocation does not meet the public CLI contract."""
+
+    code = "USAGE_ERROR"
+
+
+class _Parser(argparse.ArgumentParser):
+    """Argument parser that reports usage failures through the stable CLI format."""
+
+    def error(self, message: str) -> Never:
+        raise CliUsageError(message)
+
+
+def build_prediction_service(
+    config: PredictorConfig,
+    *,
+    bundle_root: Path | None = None,
+    state_root: Path = Path(".mlb-predictor/runtime"),
+) -> PredictionService:
     """Build the fail-closed promoted prediction runtime."""
     from .prediction.adapters import build_runtime_adapter
 
-    root = os.environ.get("MLB_PREDICTOR_ARTIFACT_ROOT", ".mlb-predictor")
-    return PredictionService(build_runtime_adapter(config, root))
+    return PredictionService(
+        build_runtime_adapter(config, bundle_root=bundle_root, state_root=state_root)
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _parser()
-    arguments = parser.parse_args(argv)
     try:
-        config = load_config(arguments.config) if arguments.config else PredictorConfig()
+        arguments = parser.parse_args(argv)
+        config = (
+            load_config(arguments.config) if arguments.command != "predict" else PredictorConfig()
+        )
         if arguments.command == "predict":
             return _predict(arguments, config)
         return _lifecycle(arguments, config)
-    except (MlbPredictorError, ValueError, OSError) as error:
-        print(str(error), file=sys.stderr)
+    except CliUsageError as error:
+        _write_error(error)
+        return 64
+    except MlbPredictorError as error:
+        _write_error(error)
         return 1
+    except Exception:  # noqa: BLE001 - CLI boundary converts defects to the frozen exit ABI.
+        _write_error(MlbPredictorError("internal error"), code="INTERNAL_ERROR")
+        return 70
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="mlb-predict")
-    commands = parser.add_subparsers(dest="command", required=True)
-    predict = commands.add_parser("predict")
-    _common(predict)
-    predict.add_argument("--date", type=_date)
-    predict.add_argument("--timezone")
+    parser = _Parser(prog="mlb-predict", allow_abbrev=False)
+    commands = parser.add_subparsers(dest="command", required=True, parser_class=_Parser)
+    predict = commands.add_parser("predict", allow_abbrev=False)
+    predict.add_argument("selected_date", type=_date, metavar="YYYY-MM-DD")
+    predict.add_argument("--bundle-root", type=Path, metavar="PATH")
+    predict.add_argument(
+        "--state-root", type=Path, metavar="PATH", default=Path(".mlb-predictor/runtime")
+    )
 
     for name in (
         "audit-availability",
@@ -54,97 +87,71 @@ def _parser() -> argparse.ArgumentParser:
         "verify-parity",
         "promote",
     ):
-        command = commands.add_parser(name)
-        _common(command)
-        command.add_argument(
-            "--output", help="immutable receipt path (defaults under --artifact-root)"
-        )
-        command.add_argument("--candidate-lock")
-        command.add_argument("--selection")
-        command.add_argument("--holdout-open")
-        command.add_argument("--evaluation")
-        command.add_argument("--parity")
-        command.add_argument("--through-season", type=int)
-        command.add_argument(
-            "--artifact-root",
-            default=".mlb-predictor",
-            help="workflow artifact directory (default: .mlb-predictor)",
-        )
+        command = commands.add_parser(name, allow_abbrev=False)
+        command.add_argument("--root", type=Path, required=True)
+        command.add_argument("--config", required=True)
+        command.add_argument("--run-id", type=_run_id, required=True)
+        command.add_argument("--source-commit", type=_source_commit, required=True)
+        command.add_argument("--authority", type=_authority, required=True)
     return parser
 
 
-def _common(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--config")
+def _write_error(error: MlbPredictorError, *, code: str | None = None) -> None:
+    error_code = code or error.code
+    print(f"mlb-predict: {error_code}: {error.safe_message}", file=sys.stderr)
 
 
 def _predict(arguments: argparse.Namespace, config: PredictorConfig) -> int:
-    zone, zone_warnings = resolve_timezone(arguments.timezone)
-    selected_date = arguments.date or datetime.now(zone).date()
-    result = build_prediction_service(config).predict(selected_date, zone)
+    result = build_prediction_service(
+        config, bundle_root=arguments.bundle_root, state_root=arguments.state_root
+    ).predict(arguments.selected_date, ZoneInfo("America/New_York"))
     if result.no_games:
         write_no_games(sys.stdout)
     else:
-        rows: tuple[PresentedPrediction, ...] = tuple(
-            row if not zone_warnings else _with_warnings(row, zone_warnings) for row in result.rows
-        )
-        write_predictions(rows, sys.stdout)
-    for warning in (*zone_warnings, *result.warnings):
+        write_predictions(result.rows, sys.stdout)
+    for warning in result.warnings:
         print(warning, file=sys.stderr)
     return result.exit_code
 
 
 def _lifecycle(arguments: argparse.Namespace, config: PredictorConfig) -> int:
-    """Run a lifecycle operation through the installed implementation.
-
-    Imports live here so the lightweight prediction wheel does not import
-    training dependencies.  A missing implementation is a hard failure, never a
-    successful no-op command.
-    """
+    """Run a lifecycle operation through the installed implementation."""
     try:
-        from .modeling.lifecycle import run_command
-    except ImportError as error:
-        raise MlbPredictorError("lifecycle command implementation is unavailable") from error
+        run_command = importlib.import_module("mlb_predictor.modeling.lifecycle").run_command
+    except ModuleNotFoundError as error:
+        if error.name not in {"numpy", "sklearn"}:
+            raise
+        raise RuntimeError("lifecycle implementation dependency is unavailable") from error
     return int(run_command(arguments.command, arguments, config))
-
-
-def resolve_timezone(explicit: str | None) -> tuple[ZoneInfo, tuple[str, ...]]:
-    """Resolve CLI timezone with explicit > TZ > system > UTC precedence."""
-    if explicit is not None:
-        return _zone(explicit, "--timezone"), ()
-    ambient = os.environ.get("TZ")
-    if ambient:
-        try:
-            return _zone(ambient, "TZ"), ()
-        except ValueError:
-            return ZoneInfo("UTC"), ("SYSTEM_TIMEZONE_ENV_INVALID", "SYSTEM_TIMEZONE_FALLBACK_UTC")
-    try:
-        from tzlocal import get_localzone_name
-
-        return _zone(get_localzone_name(), "system timezone"), ()
-    except (ImportError, ValueError, ZoneInfoNotFoundError, OSError):
-        return ZoneInfo("UTC"), ("SYSTEM_TIMEZONE_FALLBACK_UTC",)
-
-
-def _zone(name: str, source: str) -> ZoneInfo:
-    try:
-        return ZoneInfo(name)
-    except ZoneInfoNotFoundError as error:
-        raise ValueError(f"invalid {source}: {name}") from error
 
 
 def _date(value: str) -> date:
     try:
         return date.fromisoformat(value)
     except ValueError as error:
-        raise argparse.ArgumentTypeError("--date must be YYYY-MM-DD") from error
+        raise argparse.ArgumentTypeError("date must be YYYY-MM-DD") from error
 
 
-def _with_warnings(row: PresentedPrediction, warnings: tuple[str, ...]) -> PresentedPrediction:
-    # Presentation rows are immutable dataclasses; avoid coupling timezone
-    # resolution to the service or feature lineage boundary.
-    from dataclasses import replace
+def _run_id(value: str) -> UUID:
+    try:
+        return UUID(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("--run-id must be a UUID") from error
 
-    return replace(row, warnings=tuple(sorted({*row.warnings, *warnings})))
+
+def _source_commit(value: str) -> str:
+    if len(value) != 40 or any(character not in "0123456789abcdefABCDEF" for character in value):
+        raise argparse.ArgumentTypeError(
+            "--source-commit must be a 40-character hexadecimal commit"
+        )
+    return value.lower()
+
+
+def _authority(value: str) -> str:
+    parsed = urlparse(value)
+    if not parsed.scheme or any(character.isspace() for character in value):
+        raise argparse.ArgumentTypeError("--authority must be a URI")
+    return value
 
 
 if __name__ == "__main__":

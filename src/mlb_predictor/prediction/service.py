@@ -12,9 +12,12 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
-from ..config import ConfigurationError
-from ..contracts import EXCLUDED_GAME_TYPE_SET, INCLUDED_GAME_TYPE_SET
-from ..errors import ArtifactError, PredictionUnavailableError, SchemaError
+from ..contracts import (
+    EXCLUDED_GAME_TYPE_SET,
+    INCLUDED_GAME_TYPE_SET,
+    validate_home_win_probability,
+)
+from ..errors import ArtifactError, ContractViolationError, PredictionUnavailableError, SchemaError
 from ..presentation import PresentedPrediction
 
 INCLUDED_GAME_TYPES = INCLUDED_GAME_TYPE_SET
@@ -53,10 +56,7 @@ class _Game:
     start: datetime | None
     away_team: str
     home_team: str
-    game_type: str
     status: str
-    state: str
-    warnings: tuple[str, ...]
     schedule_date: date | None
 
 
@@ -69,41 +69,36 @@ class PredictionService:
 
     def predict(self, selected_date: date, zone: ZoneInfo) -> ServiceResult:
         """Predict the selected local calendar date, fail-closed on slate defects."""
+        version = self._port.model_version()
+        if not version:
+            raise ArtifactError("promoted model version is missing")
         start, end = _local_bounds(selected_date, zone)
         # The API range is intentionally widened, then instant-filtered below.
         raw_games = self._port.population(start - timedelta(days=1), end + timedelta(days=1), zone)
         games = _parse_games(raw_games, start, end, selected_date)
         if not games:
             return ServiceResult((), 0, no_games=True)
-
-        try:
-            version = self._port.model_version()
-            if not version:
-                raise ArtifactError("promoted model version is missing")
-        except (ArtifactError, ConfigurationError) as error:
-            return ServiceResult((), 1, (f"MODEL_ARTIFACT_ERROR:{error}",))
-
         results: list[PresentedPrediction] = []
         incomplete = False
         now = _as_utc(self._now())
-        try:
-            for game in games:
-                row, is_incomplete = self._predict_game(game, version, now)
-                results.append(row)
-                incomplete = incomplete or is_incomplete
-        except (ArtifactError, ConfigurationError, SchemaError) as error:
-            return ServiceResult((), 1, (f"PREDICTION_HARD_FAILURE:{error}",))
+        for game in games:
+            row, is_incomplete = self._predict_game(game, version, now)
+            results.append(row)
+            incomplete = incomplete or is_incomplete
         return ServiceResult(tuple(results), 2 if incomplete else 0)
 
     def _predict_game(
         self, game: _Game, model_version: str, now: datetime
     ) -> tuple[PresentedPrediction, bool]:
-        warnings = set(game.warnings)
+        warnings: set[str] = set()
         if game.status == "CANCELLED":
             warnings.add("GAME_CANCELLED")
             return self._unavailable(game, warnings), False
         if game.status == "TBD":
             warnings.update(("GAME_POSTPONED", "START_TIME_TBD"))
+            return self._unavailable(game, warnings), True
+        if game.status == "POSTPONED":
+            warnings.add("GAME_POSTPONED")
             return self._unavailable(game, warnings), True
         if game.status == "OUTSIDE_RESCHEDULED_DATE":
             warnings.add("OUTSIDE_RESCHEDULED_DATE")
@@ -111,9 +106,9 @@ class PredictionService:
         if game.start is None:
             raise SchemaError("non-TBD game lacks official start")
 
-        started = game.start <= now
+        cache_only = game.status in {"LIVE", "FINAL"} or game.start <= now
         try:
-            if started:
+            if cache_only:
                 feature = self._port.cached_feature(game.game_pk, model_version, game.start)
                 if feature is None:
                     warnings.add("UNAVAILABLE_AFTER_START")
@@ -123,14 +118,15 @@ class PredictionService:
                 # No PopulationSnapshot object crosses this boundary.  The port receives
                 # only game identity and official start to construct a strict request.
                 feature = self._port.acquire_feature(game.game_pk, game.start)
-            probability = self._port.predict(feature)
-            if not isinstance(probability, (int, float)) or not 0.0 <= probability <= 1.0:
-                raise PredictionUnavailableError("model returned an invalid probability")
         except PredictionUnavailableError as error:
             # A per-game optional feature miss is incomplete; corrupt artifacts and
             # configuration errors abort transactionally.
             warnings.add(f"PREDICTION_UNAVAILABLE:{type(error).__name__}")
             return self._unavailable(game, warnings), True
+        try:
+            _, probability = validate_home_win_probability(self._port.predict(feature))
+        except ContractViolationError as error:
+            raise ContractViolationError("model returned an invalid probability") from error
         return (
             PresentedPrediction(
                 game_pk=game.game_pk,
@@ -138,7 +134,7 @@ class PredictionService:
                 away_team=game.away_team,
                 home_team=game.home_team,
                 home_win_probability=float(probability),
-                warnings=tuple(warnings),
+                warnings=tuple(sorted(warnings)),
                 model_version=model_version,
                 status=game.status,
             ),
@@ -153,7 +149,7 @@ class PredictionService:
             away_team=game.away_team,
             home_team=game.home_team,
             home_win_probability=None,
-            warnings=tuple(warnings),
+            warnings=tuple(sorted(warnings)),
             model_version=None,
             status=game.status,
             available=False,
@@ -179,10 +175,10 @@ def _parse_games(
         game_type_value = raw.get("gameType")
         if not isinstance(game_type_value, str):
             raise SchemaError("population gameType is invalid")
-        game_type = game_type_value.upper()
+        game_type = game_type_value
         if game_type not in INCLUDED_GAME_TYPES | EXCLUDED_GAME_TYPES:
             raise SchemaError("unknown gameType in population")
-        game = _parse_game(raw, game_type, selected_date)
+        game = _parse_game(raw, selected_date)
         if game_type in EXCLUDED_GAME_TYPES:
             continue
         if game.game_pk in seen:
@@ -199,7 +195,7 @@ def _parse_games(
     return sorted(games, key=lambda item: item.game_pk)
 
 
-def _parse_game(raw: Mapping[str, Any], game_type: str, selected_date: date) -> _Game:
+def _parse_game(raw: Mapping[str, Any], selected_date: date) -> _Game:
     try:
         game_pk = raw["gamePk"]
         teams = raw["teams"]
@@ -227,30 +223,36 @@ def _parse_game(raw: Mapping[str, Any], game_type: str, selected_date: date) -> 
     start = _parse_start(raw.get("gameDate"))
     schedule_date = _parse_schedule_date(raw.get("officialDate"), "officialDate")
     rescheduled_date = _parse_schedule_date(raw.get("rescheduleDate"), "rescheduleDate")
-    detailed = str(status_data.get("detailedState", ""))
-    abstract = str(status_data.get("abstractGameState", ""))
+    start_time_tbd = status_data.get("startTimeTBD", False)
+    if not isinstance(start_time_tbd, bool):
+        raise SchemaError("startTimeTBD is not a boolean")
+    detailed_value = status_data.get("detailedState")
+    abstract_value = status_data.get("abstractGameState")
+    if not isinstance(detailed_value, str) or not isinstance(abstract_value, str):
+        raise SchemaError("population game status fields are invalid")
+    detailed = detailed_value
+    abstract = abstract_value
+    if abstract not in {"Preview", "Live", "Final"}:
+        raise SchemaError("unknown or contradictory game status")
     if schedule_date == selected_date and rescheduled_date not in {None, schedule_date}:
         status = "OUTSIDE_RESCHEDULED_DATE"
     elif detailed == "Cancelled":
         status = "CANCELLED"
+    elif abstract == "Final" or detailed == "Final":
+        status = "FINAL"
+    elif abstract == "Live" or detailed == "Suspended":
+        status = "LIVE"
     elif (
-        detailed in {"Postponed", "Suspended"}
-        and start is None
-        or bool(raw.get("startTimeTBD"))
-        or (abstract == "Preview" and start is None)
+        (detailed in {"Postponed", "Suspended"} and start is None)
+        or start_time_tbd
+        or start is None
     ):
         status = "TBD"
     elif detailed == "Postponed":
-        status = "PREVIEW"
-    elif detailed == "Suspended" or abstract == "Live":
-        status = "LIVE"
-    elif abstract == "Final":
-        status = "FINAL"
-    elif abstract == "Preview":
-        status = "PREVIEW"
+        status = "POSTPONED"
     else:
-        raise SchemaError("unknown or contradictory game status")
-    return _Game(game_pk, start, away, home, game_type, status, abstract, (), schedule_date)
+        status = "PREVIEW"
+    return _Game(game_pk, start, away, home, status, schedule_date)
 
 
 def _parse_start(value: object) -> datetime | None:

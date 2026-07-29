@@ -6,6 +6,13 @@ from __future__ import annotations
 class MlbPredictorError(Exception):
     """Base class for all expected predictor failures."""
 
+    code = "PREDICTOR_ERROR"
+
+    @property
+    def safe_message(self) -> str:
+        """Return the public, single-line description of this failure."""
+        return " ".join(str(self).split()) or "operation failed"
+
 
 class StorageCapabilityError(RuntimeError, MlbPredictorError):
     """The host lacks a storage primitive required by the sealed store."""
@@ -29,9 +36,13 @@ class StorageContainmentError(RuntimeError, MlbPredictorError):
 class ConfigurationError(MlbPredictorError):
     """Configuration is malformed or violates a sealed invariant."""
 
+    code = "CONFIG_INVALID"
+
 
 class ContractViolationError(MlbPredictorError):
     """An input violates a domain contract or crosses a namespace boundary."""
+
+    code = "CONTRACT_VIOLATION"
 
 
 class SchemaError(ContractViolationError):
@@ -52,6 +63,8 @@ class PopulationFeatureBoundaryError(ContractViolationError):
 
 class AvailabilityError(MlbPredictorError):
     """Required pregame evidence is unavailable at the requested cutoff."""
+
+    code = "AVAILABILITY_ERROR"
 
 
 class LedgerRecoveryError(ValueError, AvailabilityError):
@@ -83,13 +96,91 @@ class HoldoutRejectedError(HoldoutStateError):
 class ObservationStoreError(MlbPredictorError):
     """An append-only observation store operation is invalid."""
 
+    code = "OBSERVATION_STORE_ERROR"
+
 
 class ArtifactError(MlbPredictorError):
     """A sealed artifact is missing, corrupt, or incompatible."""
 
+    code = "ARTIFACT_CORRUPT"
+
+
+class AuthorityError(MlbPredictorError):
+    """A holdout authority request cannot establish required durable state."""
+
+    code = "AUTHORITY_ERROR"
+
+
+class AuthorityDeniedError(AuthorityError):
+    """The authority rejected a request that must be accepted to proceed."""
+
+    code = "AUTHORITY_DENIED"
+
+
+class AuthorityUnavailableError(AuthorityError):
+    """The authority could not provide a durable response."""
+
+    code = "AUTHORITY_UNAVAILABLE"
+
+
+class PredecessorMissingError(MlbPredictorError):
+    """A required lifecycle predecessor receipt is unavailable."""
+
+    code = "PREDECESSOR_MISSING"
+
+
+class PredecessorMismatchError(MlbPredictorError):
+    """A lifecycle predecessor receipt does not bind to this command."""
+
+    code = "PREDECESSOR_MISMATCH"
+
+
+class LifecycleTerminalError(MlbPredictorError):
+    """A durably committed terminal lifecycle receipt prevents further progress."""
+
+    _CODES = frozenset(
+        {
+            "ACQUISITION_OUTCOME_UNKNOWN",
+            "HISTORICAL_COMPLETION_EVIDENCE_UNAVAILABLE",
+            "HISTORICAL_DUPLICATE_CONFLICT",
+            "HISTORICAL_COVERAGE_FAILED",
+            "HOLDOUT_ACQUISITION_FAILED",
+            "HOLDOUT_PERFORMANCE_FAILED",
+            "HOLDOUT_SCHEMA_FAILED",
+            "PARITY_FAILED",
+            "REPRODUCIBILITY_FAILED",
+        }
+    )
+
+    def __init__(self, code: str) -> None:
+        if code not in self._CODES:
+            raise ValueError("unknown terminal lifecycle code")
+        self.code = code
+        super().__init__(code)
+
 
 class ModelArtifactError(ArtifactError):
     """A model artifact fails schema, hash, or numerical invariants."""
+
+    code = "MODEL_ARTIFACT_ERROR"
+
+
+class ModelUnavailableError(ArtifactError):
+    """No promoted model is available to the installed prediction package."""
+
+    code = "MODEL_RESOURCE_MISSING"
+
+
+class ModelResourceCorruptError(ArtifactError):
+    """A configured model bundle exists but fails its sealed ABI."""
+
+    code = "MODEL_RESOURCE_CORRUPT"
+
+
+class RuntimeFailureError(MlbPredictorError):
+    """A recoverable runtime failure at the CLI boundary."""
+
+    code = "RUNTIME_ERROR"
 
 
 class PredictionUnavailableError(MlbPredictorError):

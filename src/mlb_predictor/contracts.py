@@ -158,12 +158,7 @@ class FeatureSnapshot:
             )
         if len(set(self.order)) != len(self.order) or any(not name for name in self.order):
             raise ContractViolationError("feature order must contain unique non-empty names")
-        if any(
-            not isinstance(value, (int, float))
-            or isinstance(value, bool)
-            or not math.isfinite(value)
-            for value in self.values
-        ):
+        if any(not _is_finite_number(value) for value in self.values):
             raise ContractViolationError("feature values must be finite numbers")
         _require_utc(self.max_available_at, "max_available_at")
         _validate_identifiers(
@@ -259,28 +254,40 @@ class PredictionRow:
 
 
 def validate_home_win_probability(home_win_probability: float) -> tuple[float, float]:
-    if isinstance(home_win_probability, bool) or not isinstance(home_win_probability, (int, float)):
-        raise ContractViolationError("home-win probability must be numeric")
-    home = float(home_win_probability)
-    if not math.isfinite(home) or not 0.0 <= home <= 1.0:
-        raise ContractViolationError("home-win probability must be finite and within [0, 1]")
+    home = _probability(home_win_probability, "home-win probability")
     return 1.0 - home, home
 
 
-def _validate_probabilities(away: float | None, home: float | None) -> None:
-    if (away is None) != (home is None):
+def validate_win_probabilities(
+    away_win_probability: float | None, home_win_probability: float | None
+) -> tuple[float, float] | None:
+    if (away_win_probability is None) != (home_win_probability is None):
         raise ContractViolationError(
             "away and home probabilities must both be available or unavailable"
         )
-    if home is None:
-        return
-    expected_away, normalized_home = validate_home_win_probability(home)
-    if isinstance(away, bool) or not isinstance(away, (int, float)) or not math.isfinite(away):
-        raise ContractViolationError("away-win probability must be finite")
-    if abs(float(away) - expected_away) > PROBABILITY_TOLERANCE:
+    if home_win_probability is None:
+        return None
+    expected_away, home = validate_home_win_probability(home_win_probability)
+    away = _probability(away_win_probability, "away-win probability")
+    if abs(away - expected_away) > PROBABILITY_TOLERANCE:
         raise ContractViolationError("away and home probabilities must sum to one")
-    if normalized_home != float(home):
-        raise ContractViolationError("invalid home-win probability")
+    return away, home
+
+
+def _validate_probabilities(away: float | None, home: float | None) -> None:
+    validate_win_probabilities(away, home)
+
+
+def _probability(value: object, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ContractViolationError(f"{name} must be numeric")
+    try:
+        probability = float(value)
+    except OverflowError as error:
+        raise ContractViolationError(f"{name} must be finite and within [0, 1]") from error
+    if not math.isfinite(probability) or not 0.0 <= probability <= 1.0:
+        raise ContractViolationError(f"{name} must be finite and within [0, 1]")
+    return probability
 
 
 def _validate_game_pk(game_pk: int) -> None:
@@ -327,3 +334,12 @@ def _validate_identifiers(values: tuple[object, ...], name: str, validator: obje
 def _validate_nonempty_string(value: object) -> None:
     if not isinstance(value, str) or not value:
         raise ContractViolationError("identifier must be a non-empty string")
+
+
+def _is_finite_number(value: object) -> bool:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False

@@ -1,0 +1,382 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  attestations: write
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    name: Verify and publish tagged PR1 release
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi-production
+      url: https://pypi.org/p/mlb-predictor
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
+      - name: Validate signed tag and fail closed on governance drift
+        shell: bash
+        env:
+          RELEASE_GOVERNANCE_TOKEN: ${{ secrets.RELEASE_GOVERNANCE_TOKEN }}
+          RELEASE_SIGNING_KEY_FINGERPRINT: ${{ secrets.RELEASE_SIGNING_KEY_FINGERPRINT }}
+          RELEASE_SIGNING_PUBLIC_KEY: ${{ secrets.RELEASE_SIGNING_PUBLIC_KEY }}
+          RELEASE_OWNER_TEAM: ${{ vars.RELEASE_OWNER_TEAM }}
+        run: |
+          set -u -o pipefail
+          mkdir -p release-evidence/governance
+          failures=()
+          fail() { echo "$1" >> release-evidence/governance/failures.txt; failures+=("$1"); }
+          capture() {
+            local name="$1"
+            shift
+            if ! gh api "$@" >"release-evidence/governance/$name.json" 2>"release-evidence/governance/$name.error"; then
+              fail "unable to read $name"
+              printf '{}\n' >"release-evidence/governance/$name.json"
+            fi
+          }
+          [ -n "$RELEASE_GOVERNANCE_TOKEN" ] || fail "RELEASE_GOVERNANCE_TOKEN is not configured as a protected environment secret"
+          [ -n "$RELEASE_SIGNING_KEY_FINGERPRINT" ] || fail "RELEASE_SIGNING_KEY_FINGERPRINT is not configured as a protected environment secret"
+          [ -n "$RELEASE_SIGNING_PUBLIC_KEY" ] || fail "RELEASE_SIGNING_PUBLIC_KEY is not configured as a protected environment secret"
+          [ -n "$RELEASE_OWNER_TEAM" ] || fail "RELEASE_OWNER_TEAM does not identify the required Release Owner team"
+          export GH_TOKEN="$RELEASE_GOVERNANCE_TOKEN"
+
+          version="$(python - <<'PY'
+          import tomllib
+          from pathlib import Path
+          print(tomllib.loads(Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version'])
+          PY
+          )"
+          test "$GITHUB_REF_NAME" = "v$version" || fail "release tag/version mismatch"
+          test "$(git cat-file -t "$GITHUB_REF" 2>/dev/null || true)" = tag || fail "release tag is not annotated"
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main || fail "unable to fetch protected main"
+          tag_commit="$(git rev-list -n 1 "$GITHUB_REF")"
+          main_commit="$(git rev-parse origin/main)"
+          printf '%s\n' "$tag_commit" > release-evidence/governance/tag-commit.txt
+          printf '%s\n' "$main_commit" > release-evidence/governance/main-commit.txt
+          test "$tag_commit" = "$main_commit" || fail "tag does not resolve to current main"
+
+          export GNUPGHOME="$(mktemp -d)"
+          trap 'rm -rf "$GNUPGHOME"' EXIT
+          printf '%s\n' "$RELEASE_SIGNING_PUBLIC_KEY" | gpg --batch --import >release-evidence/governance/gpg-import.log 2>&1 || fail "unable to import release signing key"
+          git verify-tag --raw "$GITHUB_REF" >release-evidence/governance/tag-signature.log 2>&1 || true
+          grep -F "VALIDSIG $RELEASE_SIGNING_KEY_FINGERPRINT " release-evidence/governance/tag-signature.log >/dev/null || fail "tag signature is not trusted"
+
+          capture branch-protection "repos/$GITHUB_REPOSITORY/branches/main/protection"
+          capture pypi-production-environment "repos/$GITHUB_REPOSITORY/environments/pypi-production"
+          capture main-rules "repos/$GITHUB_REPOSITORY/rules/branches/main"
+          capture main-check-runs "repos/$GITHUB_REPOSITORY/commits/$main_commit/check-runs?per_page=100"
+          capture ci-workflow-runs "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$main_commit&per_page=100"
+          ci_run_id="$(python - <<'PY'
+          import json
+          runs = json.load(open("release-evidence/governance/ci-workflow-runs.json")).get("workflow_runs", [])
+          completed = [run for run in runs if run.get("status") == "completed"]
+          if not completed:
+              raise SystemExit("no completed CI workflow run exists for tagged main commit")
+          latest = max(completed, key=lambda run: (run.get("updated_at", ""), run.get("run_attempt", 0)))
+          if latest.get("conclusion") != "success" or not isinstance(latest.get("id"), int):
+              raise SystemExit("latest CI workflow attempt for tagged main commit did not succeed")
+          print(latest["id"])
+          PY
+          )" || fail "unable to establish latest successful CI workflow attempt"
+          printf '%s\n' "$ci_run_id" > release-evidence/governance/ci-latest-run-id.txt
+          [ -n "$ci_run_id" ] && capture ci-latest-jobs "repos/$GITHUB_REPOSITORY/actions/runs/$ci_run_id/jobs?filter=latest&per_page=100"
+          capture merged-pulls "repos/$GITHUB_REPOSITORY/commits/$main_commit/pulls"
+          pull_number="$(python - <<'PY'
+          import json
+          pulls=json.load(open('release-evidence/governance/merged-pulls.json'))
+          merged=[item for item in pulls if item.get('base', {}).get('ref') == 'main' and item.get('merged_at')]
+          print(merged[0]['number'] if len(merged) == 1 else '')
+          PY
+          )"
+          if [ -n "$pull_number" ]; then
+            capture pull "repos/$GITHUB_REPOSITORY/pulls/$pull_number"
+            capture pull-reviews "repos/$GITHUB_REPOSITORY/pulls/$pull_number/reviews?per_page=100"
+          else
+            fail "tagged main commit is not attributable to exactly one merged pull request"
+            printf '{}\n' > release-evidence/governance/pull.json
+            printf '[]\n' > release-evidence/governance/pull-reviews.json
+          fi
+          mapfile -t approvers < <(python - <<'PY'
+          import json
+
+          latest = {}
+          for review in json.load(open("release-evidence/governance/pull-reviews.json")):
+              user = review.get("user", {}).get("login")
+              if user:
+                  latest[user] = review.get("state")
+          print(*sorted(user for user, state in latest.items() if state == "APPROVED"), sep="\n")
+          PY
+          )
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          environment = json.loads(
+              Path("release-evidence/governance/pypi-production-environment.json").read_text()
+          )
+          reviewers = []
+          for rule in environment.get("protection_rules", []):
+              if rule.get("type") != "required_reviewers":
+                  continue
+              for reviewer in rule.get("reviewers", []):
+                  subject = reviewer.get("reviewer", {})
+                  identity = subject.get("login") if reviewer.get("type") == "User" else subject.get("slug")
+                  if isinstance(identity, str):
+                      reviewers.append({"type": reviewer.get("type"), "identity": identity})
+          Path("release-evidence/governance/environment-reviewers.json").write_text(
+              json.dumps(reviewers, sort_keys=True) + "\n"
+          )
+          PY
+          mapfile -t environment_users < <(python - <<'PY'
+          import json
+          for reviewer in json.load(open("release-evidence/governance/environment-reviewers.json")):
+              if reviewer["type"] == "User":
+                  print(reviewer["identity"])
+          PY
+          )
+          for reviewer in "${environment_users[@]}"; do
+            capture "release-owner-environment-reviewer-$reviewer" "orgs/${GITHUB_REPOSITORY_OWNER}/teams/$RELEASE_OWNER_TEAM/memberships/$reviewer"
+          done
+          for approver in "${approvers[@]}"; do
+            capture "release-owner-approver-$approver" "orgs/${GITHUB_REPOSITORY_OWNER}/teams/$RELEASE_OWNER_TEAM/memberships/$approver"
+          done
+
+          if ! python - "$RELEASE_OWNER_TEAM" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          team = sys.argv[1]
+          evidence = Path('release-evidence/governance')
+          failures = []
+          protection = json.loads((evidence / 'branch-protection.json').read_text())
+          required = sorted(['ci/linux-py312', 'ci/macos-py312', 'ci/windows-py312', 'ci/wheel'])
+          contexts = sorted(protection.get('required_status_checks', {}).get('contexts', []))
+          if contexts != required:
+              failures.append(f'exact required checks drifted: {contexts!r}')
+          reviews = protection.get('required_pull_request_reviews') or {}
+          if reviews.get('required_approving_review_count') != 2:
+              failures.append('main does not require two approvals')
+          if reviews.get('dismiss_stale_reviews') is not True:
+              failures.append('main does not dismiss stale reviews')
+          if reviews.get('require_code_owner_reviews') is not True:
+              failures.append('main does not require code-owner (Release Owner) review')
+          if protection.get('allow_force_pushes', {}).get('enabled') is not False:
+              failures.append('force pushes are allowed')
+          if protection.get('enforce_admins', {}).get('enabled') is not True:
+              failures.append('administrators can bypass branch protection')
+          if not isinstance(protection.get('restrictions'), dict):
+              failures.append('direct-push restrictions are absent')
+          if protection.get('required_signatures', {}).get('enabled') is not True:
+              failures.append('signed commits are not required')
+          main_rules = json.loads((evidence / 'main-rules.json').read_text())
+          environment = json.loads((evidence / 'pypi-production-environment.json').read_text())
+          reviewer_identities = []
+          environment_rules = environment.get('protection_rules')
+          if not isinstance(environment_rules, list):
+              failures.append('pypi-production environment protection rules are unreadable')
+          else:
+              reviewer_rules = [rule for rule in environment_rules if rule.get('type') == 'required_reviewers']
+              if len(reviewer_rules) != 1:
+                  failures.append('pypi-production must have exactly one required-reviewers protection rule')
+              else:
+                  reviewers = reviewer_rules[0].get('reviewers')
+                  if not isinstance(reviewers, list) or len(reviewers) != 2:
+                      failures.append('pypi-production must name exactly two required reviewers')
+                  else:
+                      for reviewer in reviewers:
+                          reviewer_type = reviewer.get('type')
+                          subject = reviewer.get('reviewer')
+                          if reviewer_type not in {'User', 'Team'} or not isinstance(subject, dict):
+                              failures.append('pypi-production reviewer has an unsupported representation')
+                              continue
+                          identity = subject.get('login') if reviewer_type == 'User' else subject.get('slug')
+                          if not isinstance(identity, str) or not identity:
+                              failures.append('pypi-production reviewer identity is unreadable')
+                              continue
+                          reviewer_identities.append((reviewer_type, identity))
+                          if reviewer_type == 'Team' and identity != team:
+                              failures.append(f'pypi-production team reviewer is not the approved Release Owner team: {identity}')
+                          if reviewer_type == 'User':
+                              membership = evidence / f"release-owner-environment-reviewer-{identity}.json"
+                              if not membership.is_file() or json.loads(membership.read_text()).get('state') != 'active':
+                                  failures.append(f'pypi-production user reviewer is not an active Release Owner: {identity}')
+                      if len(reviewer_identities) != 2 or len(set(reviewer_identities)) != 2:
+                          failures.append('pypi-production reviewer identities must be exactly two distinct authorized identities')
+          if environment.get('prevent_self_review') is not True:
+              failures.append('pypi-production permits self-review')
+          if environment.get('can_admins_bypass') is not False:
+              failures.append('pypi-production permits administrator bypass')
+          (evidence / 'environment-protection-validation.json').write_text(
+              json.dumps(
+                  {
+                      'canAdminsBypass': environment.get('can_admins_bypass'),
+                      'preventSelfReview': environment.get('prevent_self_review'),
+                      'reviewers': [
+                          {'type': reviewer_type, 'identity': identity}
+                          for reviewer_type, identity in reviewer_identities
+                      ],
+                  },
+                  sort_keys=True,
+              )
+              + '\n'
+          )
+          rule_types = {rule.get('type') for rule in main_rules}
+          for rule_type in ('pull_request', 'non_fast_forward', 'required_signatures'):
+              if rule_type not in rule_types:
+                  failures.append(f'active main rules lack {rule_type}')
+          runs = json.loads((evidence / 'main-check-runs.json').read_text()).get('check_runs', [])
+          ci_run_id = (evidence / 'ci-latest-run-id.txt').read_text().strip()
+          jobs = json.loads((evidence / 'ci-latest-jobs.json').read_text()).get('jobs', [])
+          for check in required:
+              trusted_run = [
+                  run for run in runs
+                  if run.get('name') == check
+                  and run.get('conclusion') == 'success'
+                  and run.get('app', {}).get('slug') == 'github-actions'
+                  and f'/actions/runs/{ci_run_id}/' in str(run.get('details_url', ''))
+              ]
+              trusted_job = [
+                  job for job in jobs
+                  if job.get('name') == check
+                  and job.get('status') == 'completed'
+                  and job.get('conclusion') == 'success'
+              ]
+              if not trusted_run or not trusted_job:
+                  failures.append(
+                      f'required check is not a successful GitHub Actions job in the latest CI attempt: {check}'
+                  )
+          pull = json.loads((evidence / 'pull.json').read_text())
+          if pull.get('base', {}).get('ref') != 'main' or not pull.get('merged_at'):
+              failures.append('release commit pull request is not merged into main')
+          latest = {}
+          for review in json.loads((evidence / 'pull-reviews.json').read_text()):
+              user = review.get('user', {}).get('login')
+              if user:
+                  latest[user] = review.get('state')
+          approvers = sorted(user for user, state in latest.items() if state == 'APPROVED')
+          (evidence / 'approvers.json').write_text(json.dumps({'releaseOwnerTeam': team, 'approvers': approvers}, sort_keys=True) + '\n')
+          if len(approvers) < 2:
+              failures.append('tagged pull request lacks two current approvals')
+          owner_approvals = []
+          for approver in approvers:
+              membership = evidence / f"release-owner-approver-{approver}.json"
+              if membership.is_file() and json.loads(membership.read_text()).get("state") == "active":
+                  owner_approvals.append(approver)
+          if not owner_approvals:
+              failures.append("tagged pull request lacks an active Release Owner approval")
+          if failures:
+              (evidence / 'policy-validation.json').write_text(json.dumps({'valid': False, 'failures': failures}, sort_keys=True) + '\n')
+              raise SystemExit('\n'.join(failures))
+          (evidence / 'policy-validation.json').write_text(json.dumps({'valid': True, 'requiredChecks': required, 'approvers': approvers}, sort_keys=True) + '\n')
+          PY
+          then
+            fail "protected-main governance policy drift"
+          fi
+          if ((${#failures[@]})); then
+            printf 'Release governance drift detected; evidence is retained.\n' >&2
+            exit 1
+          fi
+      - name: Archive governance evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-governance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: release-evidence/governance/
+          if-no-files-found: error
+      - run: uv sync --frozen --all-extras
+      - name: Validate release source
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --no-sync ruff check .
+          uv run --no-sync mypy --platform linux src
+          uv run --no-sync pytest -q tests/unit tests/integration tests/e2e tests/packaging
+      - name: Assert PR1 release remains model-free
+        shell: bash
+        run: |
+          set -euo pipefail
+          test ! -e src/mlb_predictor/resources/model
+      - name: Build release artifacts, generate locked SBOM, and record immutable hashes
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv build
+          mkdir -p release-evidence/artifacts
+          uv venv .release-wheel-venv --python 3.12
+          wheel="$(find dist -maxdepth 1 -name '*.whl' -type f -print -quit)"
+          uv pip install --python .release-wheel-venv "${wheel}[training]"
+          .release-wheel-venv/bin/mlb-predict --help > release-evidence/artifacts/wheel-help.txt
+          .release-wheel-venv/bin/python tests/packaging/installed_wheel_smoke.py \
+            --cli .release-wheel-venv/bin/mlb-predict \
+            --work-root .release-wheel-smoke-work > release-evidence/artifacts/installed-wheel-smoke.json
+          python - <<'PY'
+          import json
+
+          evidence = json.load(
+              open("release-evidence/artifacts/installed-wheel-smoke.json", encoding="utf-8")
+          )
+          assert evidence["status"] == "passed"
+          assert evidence["chains"]["negative_permanent_2025_no_go"]["receipt"] == "availability-audit.json"
+          positive = evidence["chains"]["positive_synthetic_temporary"]
+          assert positive["authority"] == "synthetic://local-pr1"
+          assert positive["stages"] == [
+              "audit-availability", "build-dataset", "seal-candidates", "select",
+              "open-holdout", "evaluate", "verify-parity", "promote",
+          ]
+          assert evidence["network"] == {
+              "holdout_2025_acquisitions": 1, "loopback_only": True,
+          }
+          PY
+          uv tool run --isolated --from cyclonedx-bom==5.1.1 cyclonedx-py environment --output-file release-evidence/artifacts/sbom.cdx.json .release-wheel-venv/bin/python
+          wheel_sha256="$(sha256sum --binary "$wheel" | cut -d ' ' -f1)"
+          python - "$wheel_sha256" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          path = Path("release-evidence/artifacts/installed-wheel-smoke.json")
+          evidence = json.loads(path.read_text(encoding="utf-8"))
+          chains = evidence["chains"]
+          binding = {
+              "negative_receipt_sha256": chains["negative_permanent_2025_no_go"]["receipt_sha256"],
+              "positive_receipt_sha256": chains["positive_synthetic_temporary"]["receipt_sha256"]["promote"],
+              "wheel_sha256": sys.argv[1],
+          }
+          Path("release-evidence/artifacts/wheel-lifecycle-binding.json").write_text(
+              json.dumps(binding, sort_keys=True) + "\n", encoding="utf-8"
+          )
+          PY
+          sha256sum --binary dist/* > release-evidence/artifacts/SHA256SUMS
+      - name: Archive exact release artifacts and evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-artifacts-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            dist/*.tar.gz
+            dist/*.whl
+            release-evidence/artifacts/
+          if-no-files-found: error
+      - name: Attest exact release artifacts
+        uses: actions/attest-build-provenance@96b4a1ef7235a096b17240c259729fdd70c83d45 # v2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.whl
+      - name: Reassert retained artifacts before publication
+        shell: bash
+        run: sha256sum --check release-evidence/artifacts/SHA256SUMS
+      - name: Publish attested artifacts to PyPI
+        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1
+        with:
+          packages-dir: dist/

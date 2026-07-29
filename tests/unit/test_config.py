@@ -2,7 +2,13 @@ import math
 
 import pytest
 
-from mlb_predictor.config import PredictorConfig, canonical_json, config_hash, load_config
+from mlb_predictor.config import (
+    ApiConfig,
+    PredictorConfig,
+    canonical_json,
+    config_hash,
+    load_config,
+)
 from mlb_predictor.errors import ConfigurationError
 
 
@@ -58,3 +64,19 @@ def test_config_hash_is_canonical_and_changes_with_configuration() -> None:
 def test_canonical_json_rejects_non_finite_numbers() -> None:
     with pytest.raises(ConfigurationError, match="non-finite"):
         canonical_json({"epsilon": math.nan})
+
+
+def test_api_config_allows_only_https_or_explicit_loopback_http() -> None:
+    assert (
+        ApiConfig(base_url="http://127.0.0.1:8080/api/v1").base_url
+        == "http://127.0.0.1:8080/api/v1"
+    )
+    assert (
+        ApiConfig(base_url="http://localhost:8080/api/v1").base_url
+        == "http://localhost:8080/api/v1"
+    )
+
+    with pytest.raises(ConfigurationError, match="HTTPS or explicit loopback"):
+        ApiConfig(base_url="http://example.test/api/v1")
+    with pytest.raises(ConfigurationError, match="HTTPS or explicit loopback"):
+        ApiConfig(base_url="http://user@127.0.0.1:8080/api/v1")
