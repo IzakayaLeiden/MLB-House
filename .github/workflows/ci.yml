@@ -32,9 +32,18 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$PASS3_EVIDENCE"
-          uv run --no-sync ruff check . 2>&1 | tee "$PASS3_EVIDENCE/ruff-all.log"
-          uv run --no-sync mypy src 2>&1 | tee "$PASS3_EVIDENCE/mypy.log"
-          uv build 2>&1 | tee "$PASS3_EVIDENCE/build.log"
+          if ! uv run --no-sync ruff check . 2>&1 | tee "$PASS3_EVIDENCE/ruff-all.log"; then
+            echo "::error title=Ruff failed::See ruff-all.log in the uploaded evidence artifact"
+            exit 1
+          fi
+          if ! uv run --no-sync mypy src 2>&1 | tee "$PASS3_EVIDENCE/mypy.log"; then
+            echo "::error title=Mypy failed::See mypy.log in the uploaded evidence artifact"
+            exit 1
+          fi
+          if ! uv build 2>&1 | tee "$PASS3_EVIDENCE/build.log"; then
+            echo "::error title=Package build failed::See build.log in the uploaded evidence artifact"
+            exit 1
+          fi
       - name: Smoke installed wheel help
         env:
           HTTP_PROXY: http://127.0.0.1:9
@@ -108,9 +117,18 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$PASS3_EVIDENCE"
-          uv run --no-sync ruff check . 2>&1 | tee "$PASS3_EVIDENCE/ruff-all.log"
-          uv run --no-sync mypy src 2>&1 | tee "$PASS3_EVIDENCE/mypy.log"
-          uv build 2>&1 | tee "$PASS3_EVIDENCE/build.log"
+          if ! uv run --no-sync ruff check . 2>&1 | tee "$PASS3_EVIDENCE/ruff-all.log"; then
+            echo "::error title=Ruff failed::See ruff-all.log in the uploaded evidence artifact"
+            exit 1
+          fi
+          if ! uv run --no-sync mypy src 2>&1 | tee "$PASS3_EVIDENCE/mypy.log"; then
+            echo "::error title=Mypy failed::See mypy.log in the uploaded evidence artifact"
+            exit 1
+          fi
+          if ! uv build 2>&1 | tee "$PASS3_EVIDENCE/build.log"; then
+            echo "::error title=Package build failed::See build.log in the uploaded evidence artifact"
+            exit 1
+          fi
       - name: Smoke installed wheel help
         env:
           HTTP_PROXY: http://127.0.0.1:9
@@ -828,9 +846,18 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$PASS3_EVIDENCE"
-          uv run --no-sync ruff check . 2>&1 | tee "$PASS3_EVIDENCE/ruff-all.log"
-          uv run --no-sync mypy src 2>&1 | tee "$PASS3_EVIDENCE/mypy.log"
-          uv build 2>&1 | tee "$PASS3_EVIDENCE/build.log"
+          if ! uv run --no-sync ruff check . 2>&1 | tee "$PASS3_EVIDENCE/ruff-all.log"; then
+            echo "::error title=Ruff failed::See ruff-all.log in the uploaded evidence artifact"
+            exit 1
+          fi
+          if ! uv run --no-sync mypy src 2>&1 | tee "$PASS3_EVIDENCE/mypy.log"; then
+            echo "::error title=Mypy failed::See mypy.log in the uploaded evidence artifact"
+            exit 1
+          fi
+          if ! uv build 2>&1 | tee "$PASS3_EVIDENCE/build.log"; then
+            echo "::error title=Package build failed::See build.log in the uploaded evidence artifact"
+            exit 1
+          fi
       - name: Smoke installed wheel help
         env:
           HTTP_PROXY: http://127.0.0.1:9
