@@ -36,7 +36,7 @@ jobs:
             echo "::error title=Ruff failed::See ruff-all.log in the uploaded evidence artifact"
             exit 1
           fi
-          if ! uv run --no-sync mypy src 2>&1 | tee "$PASS3_EVIDENCE/mypy.log"; then
+          if ! uv run --no-sync mypy --platform linux src 2>&1 | tee "$PASS3_EVIDENCE/mypy.log"; then
             message="$(uv run --no-sync python -c 'import sys; from pathlib import Path; print(Path(sys.argv[1]).read_text(errors="replace")[-3000:].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))' "$PASS3_EVIDENCE/mypy.log")"
             echo "::error title=Mypy failed::$message"
             exit 1
@@ -122,7 +122,7 @@ jobs:
             echo "::error title=Ruff failed::See ruff-all.log in the uploaded evidence artifact"
             exit 1
           fi
-          if ! uv run --no-sync mypy src 2>&1 | tee "$PASS3_EVIDENCE/mypy.log"; then
+          if ! uv run --no-sync mypy --platform linux src 2>&1 | tee "$PASS3_EVIDENCE/mypy.log"; then
             message="$(uv run --no-sync python -c 'import sys; from pathlib import Path; print(Path(sys.argv[1]).read_text(errors="replace")[-3000:].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))' "$PASS3_EVIDENCE/mypy.log")"
             echo "::error title=Mypy failed::$message"
             exit 1
@@ -852,7 +852,7 @@ jobs:
             echo "::error title=Ruff failed::See ruff-all.log in the uploaded evidence artifact"
             exit 1
           fi
-          if ! uv run --no-sync mypy src 2>&1 | tee "$PASS3_EVIDENCE/mypy.log"; then
+          if ! uv run --no-sync mypy --platform linux src 2>&1 | tee "$PASS3_EVIDENCE/mypy.log"; then
             message="$(uv run --no-sync python -c 'import sys; from pathlib import Path; print(Path(sys.argv[1]).read_text(errors="replace")[-3000:].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))' "$PASS3_EVIDENCE/mypy.log")"
             echo "::error title=Mypy failed::$message"
             exit 1
