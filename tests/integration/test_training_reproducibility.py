@@ -6,7 +6,7 @@ import pytest
 
 pytest.importorskip("sklearn")
 
-from mlb_predictor.modeling.artifact import canonical_json_bytes, sha256_hex
+from mlb_predictor.modeling.artifact import DigestSet, canonical_json_bytes, sha256_hex
 from mlb_predictor.modeling.baseline import HomeWinBaseline, RowSetReceipt
 from mlb_predictor.modeling.candidates import enumerate_candidates, select_candidate
 from mlb_predictor.modeling.evaluate import REPRODUCIBILITY_TOLERANCE, evaluate
@@ -88,9 +88,42 @@ def test_repeated_selection_and_training_are_reproducible(
     artifact_first = canonical_json_bytes(document_first)
     artifact_second = canonical_json_bytes(document_second)
 
+    semantic_first = {
+        name: document_first[name]
+        for name in (
+            "model_type",
+            "feature_names",
+            "imputation_values",
+            "scaler_mean",
+            "scaler_scale",
+            "coefficients",
+            "intercept",
+            "probability_epsilon",
+        )
+    }
+    semantic_second = {
+        name: document_second[name]
+        for name in (
+            "model_type",
+            "feature_names",
+            "imputation_values",
+            "scaler_mean",
+            "scaler_scale",
+            "coefficients",
+            "intercept",
+            "probability_epsilon",
+        )
+    }
+    digests_first = DigestSet.for_json(document_first, semantic_document=semantic_first)
+    digests_second = DigestSet.for_json(document_second, semantic_document=semantic_second)
+
     assert artifact_first == artifact_second
-    assert sha256_hex(artifact_first) == sha256_hex(artifact_second)
-    assert document_first["model_sha256"] == document_second["model_sha256"]
+    assert digests_first.semantic_sha256 == digests_second.semantic_sha256
+    assert digests_first.semantic_sha256 == sha256_hex(canonical_json_bytes(semantic_first))
+    assert digests_first.canonical_sha256 == digests_second.canonical_sha256
+    assert digests_first.canonical_sha256 == sha256_hex(artifact_first)
+    assert digests_first.stored_sha256 == digests_second.stored_sha256
+    assert digests_first.stored_sha256 == sha256_hex(artifact_first + b"\n")
 
     runtime_first = RuntimeModel.from_document(document_first)
     runtime_second = RuntimeModel.from_document(document_second)

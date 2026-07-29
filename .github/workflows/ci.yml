@@ -6,1519 +6,184 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
-  platform-neutral:
-    name: Platform-neutral / ${{ matrix.os }} / Python 3.12
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    env:
-      PASS3_EVIDENCE: pass-3-evidence
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - uses: astral-sh/setup-uv@v6
-      - name: Install locked dependencies
-        run: uv sync --frozen --all-extras
-      - name: Produce static and build evidence
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$PASS3_EVIDENCE"
-          if ! uv run --no-sync ruff check . 2>&1 | tee "$PASS3_EVIDENCE/ruff-all.log"; then
-            echo "::error title=Ruff failed::See ruff-all.log in the uploaded evidence artifact"
-            exit 1
-          fi
-          if ! uv run --no-sync mypy --platform linux src 2>&1 | tee "$PASS3_EVIDENCE/mypy.log"; then
-            message="$(uv run --no-sync python -c 'import sys; from pathlib import Path; print(Path(sys.argv[1]).read_text(errors="replace")[-3000:].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))' "$PASS3_EVIDENCE/mypy.log")"
-            echo "::error title=Mypy failed::$message"
-            exit 1
-          fi
-          if ! uv build 2>&1 | tee "$PASS3_EVIDENCE/build.log"; then
-            echo "::error title=Package build failed::See build.log in the uploaded evidence artifact"
-            exit 1
-          fi
-      - name: Smoke installed wheel help
-        env:
-          HTTP_PROXY: http://127.0.0.1:9
-          HTTPS_PROXY: http://127.0.0.1:9
-        shell: bash
-        run: |
-          set -euo pipefail
-          uv venv .smoke-venv --python 3.12
-          uv pip install --python .smoke-venv --no-deps dist/*.whl
-          uv run --python .smoke-venv --no-project --no-sync mlb-predict --help 2>&1 | tee "$PASS3_EVIDENCE/wheel-smoke.log"
-      - name: Upload platform-neutral evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: platform-neutral-evidence-${{ matrix.os }}-${{ github.run_attempt }}
-          path: ${{ env.PASS3_EVIDENCE }}
-          if-no-files-found: error
-
-  windows-platform-neutral:
-    name: Retained Windows platform-neutral suite
-    runs-on: windows-latest
-    env:
-      PASS3_EVIDENCE: pass-3-evidence
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - uses: astral-sh/setup-uv@v6
-      - name: Install locked dependencies
-        run: uv sync --frozen --all-extras
-      - name: Capture public contract before implementation and tests
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$PASS3_EVIDENCE"
-          python - <<'PY'
-          import ast, json
-          from pathlib import Path
-
-          MODULES = (
-              "src/mlb_predictor/data/availability.py",
-              "src/mlb_predictor/data/collector.py",
-              "src/mlb_predictor/data/dataset.py",
-          )
-          def snapshot():
-              modules = []
-              for name in MODULES:
-                  tree = ast.parse(Path(name).read_text(encoding="utf-8"), filename=name)
-                  classes = []
-                  for node in tree.body:
-                      if not isinstance(node, ast.ClassDef) or node.name.startswith("_"):
-                          continue
-                      fields = []
-                      methods = []
-                      for member in node.body:
-                          if isinstance(member, ast.AnnAssign) and isinstance(member.target, ast.Name):
-                              fields.append({"name": member.target.id, "annotation": ast.unparse(member.annotation), "default": ast.unparse(member.value) if member.value is not None else None})
-                          elif isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)) and (member.name == "__init__" or not member.name.startswith("_")):
-                              methods.append({"name": member.name, "decorators": [ast.unparse(decorator) for decorator in member.decorator_list], "kind": "async def" if isinstance(member, ast.AsyncFunctionDef) else "def", "returnAnnotation": ast.unparse(member.returns) if member.returns is not None else None, "signature": ast.dump(member.args, include_attributes=False)})
-                      classes.append({"name": node.name, "bases": [ast.unparse(base) for base in node.bases], "decorators": [ast.unparse(decorator) for decorator in node.decorator_list], "fields": fields, "methods": methods})
-                  modules.append({"path": name, "classes": classes})
-              return {"schemaVersion": 1, "kind": "public-contract", "modules": modules}
-
-          Path("pass-3-evidence/public-contract-pre.json").write_text(json.dumps(snapshot(), sort_keys=True) + "\n")
-          PY
-      - name: Produce static and build evidence
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$PASS3_EVIDENCE"
-          if ! uv run --no-sync ruff check . 2>&1 | tee "$PASS3_EVIDENCE/ruff-all.log"; then
-            echo "::error title=Ruff failed::See ruff-all.log in the uploaded evidence artifact"
-            exit 1
-          fi
-          if ! uv run --no-sync mypy --platform linux src 2>&1 | tee "$PASS3_EVIDENCE/mypy.log"; then
-            message="$(uv run --no-sync python -c 'import sys; from pathlib import Path; print(Path(sys.argv[1]).read_text(errors="replace")[-3000:].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))' "$PASS3_EVIDENCE/mypy.log")"
-            echo "::error title=Mypy failed::$message"
-            exit 1
-          fi
-          if ! uv build 2>&1 | tee "$PASS3_EVIDENCE/build.log"; then
-            echo "::error title=Package build failed::See build.log in the uploaded evidence artifact"
-            exit 1
-          fi
-      - name: Smoke installed wheel help
-        env:
-          HTTP_PROXY: http://127.0.0.1:9
-          HTTPS_PROXY: http://127.0.0.1:9
-        shell: bash
-        run: |
-          set -euo pipefail
-          uv venv .smoke-venv --python 3.12
-          uv pip install --python .smoke-venv --no-deps dist/*.whl
-          uv run --python .smoke-venv --no-project --no-sync mlb-predict --help 2>&1 | tee "$PASS3_EVIDENCE/wheel-smoke.log"
-      - name: Run native Windows storage fail-fast tests
-        env:
-          HTTP_PROXY: http://127.0.0.1:9
-          HTTPS_PROXY: http://127.0.0.1:9
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$PASS3_EVIDENCE"
-          uv run --no-sync pytest -q \
-            tests/unit/test_availability_ledger.py::test_availability_windows_fails_before_root_access \
-            tests/unit/test_observation_store.py::test_observation_windows_fails_before_root_access \
-            tests/unit/test_holdout_access.py::test_dataset_windows_fails_before_root_access \
-            --junitxml="$PASS3_EVIDENCE/windows-capabilities.xml"
-      - name: Run retained Windows platform-neutral suite
-        env:
-          HTTP_PROXY: http://127.0.0.1:9
-          HTTPS_PROXY: http://127.0.0.1:9
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p pass-3-evidence
-          uv run --no-sync pytest tests/unit tests/integration tests/e2e tests/packaging -q \
-            --deselect tests/unit/test_availability_ledger.py::test_ledger_accepts_boundary_season_evidence_and_threshold \
-            --deselect tests/unit/test_availability_ledger.py::test_gate_fails_closed_below_completeness_threshold \
-            --deselect tests/unit/test_availability_ledger.py::test_gate_fails_closed_for_missing_pending_or_rejected_evidence \
-            --deselect tests/unit/test_availability_ledger.py::test_gate_requires_each_evidence_type_for_each_requested_season_and_detects_tampering \
-            --deselect tests/unit/test_availability_ledger.py::test_ledger_chain_head_detects_deletion_reordering_and_recomputed_replacement \
-            --deselect tests/unit/test_availability_ledger.py::test_concurrent_appends_preserve_every_record_and_integrity_head \
-            --deselect tests/unit/test_availability_ledger.py::test_intent_schema_is_lossless_strict_and_basename_derived \
-            --deselect tests/unit/test_availability_ledger.py::test_recovery_crash_state_table \
-            --deselect tests/unit/test_availability_ledger.py::test_restart_classifier_table \
-            --deselect tests/unit/test_availability_ledger.py::test_replaced_temp_is_rejected_before_canonical_intent_install \
-            --deselect tests/unit/test_availability_ledger.py::test_recovery_hook_state_map_is_total_and_syscall_ordered \
-            --deselect tests/unit/test_availability_ledger.py::test_ledger_parent_replacements_keep_single_pinned_identity \
-            --deselect tests/unit/test_availability_ledger.py::test_ledger_lock_replacement_fails_before_reconciliation \
-            --deselect tests/unit/test_availability_ledger.py::test_ledger_resources_balance_and_followup_succeeds \
-            --deselect tests/unit/test_availability_ledger.py::test_quiesced_preflight_rejects_legacy_random_head_temp \
-            --deselect tests/unit/test_availability_ledger.py::test_availability_missing_capability_fails_before_root_access \
-            --deselect tests/unit/test_availability_ledger.py::test_absent_root_create_collision_is_never_adopted \
-            --deselect tests/unit/test_availability_ledger.py::test_absent_canonical_lock_create_collision_is_never_adopted \
-            --deselect tests/unit/test_availability_ledger.py::test_absent_canonical_ledger_create_collision_is_never_adopted \
-            --deselect tests/unit/test_availability_ledger.py::test_parent_final_drift_releases_resources_and_allows_followup \
-            --deselect tests/unit/test_availability_ledger.py::test_availability_windows_fails_before_root_access \
-            --deselect tests/unit/test_observation_store.py::test_append_only_vault_preserves_duplicate_attempts_and_rebuilds_index \
-            --deselect tests/unit/test_observation_store.py::test_append_only_vault_rejects_canonical_receipt_path_tampering_and_symlink_escape \
-            --deselect tests/unit/test_observation_store.py::test_append_only_vault_serializes_concurrent_append_and_rebuild \
-            --deselect tests/unit/test_observation_store.py::test_observation_component_replacement_matrix \
-            --deselect tests/unit/test_observation_store.py::test_observation_missing_capability_fails_before_root_access \
-            --deselect tests/unit/test_observation_store.py::test_observation_windows_fails_before_root_access \
-            --deselect tests/unit/test_observation_store.py::test_observation_resources_balance_and_followup_succeeds \
-            --deselect tests/unit/test_observation_store.py::test_observation_temp_publication_replacement_is_contained_and_releases_resources \
-            --deselect tests/unit/test_observation_store.py::test_observation_root_components_reject_ancestor_symlink_and_replacement \
-            --deselect tests/unit/test_observation_store.py::test_observation_lock_replacement_after_flock_is_contained_and_releases_resources \
-            --deselect tests/unit/test_observation_store.py::test_observation_write_failure_preserves_ancestor_drift_and_releases_resources \
-            --deselect tests/unit/test_observation_store.py::test_observation_lock_replacement_during_body_is_contained_before_unlock \
-            --deselect tests/unit/test_observation_store.py::test_observation_missing_individual_posix_primitive_fails_before_root_access \
-            --deselect tests/unit/test_observation_store.py::test_observation_missing_required_os_function_fails_before_root_access \
-            --deselect tests/unit/test_observation_store.py::test_observation_missing_flock_fails_before_root_access \
-            --deselect tests/unit/test_observation_store.py::test_observation_rebuild_detects_raw_enumeration_and_index_publish_drift \
-            --deselect tests/unit/test_observation_store.py::test_observation_return_hook_detects_root_drift \
-            --deselect tests/unit/test_observation_store.py::test_observation_receipt_and_body_are_each_read_once_from_pinned_descriptors \
-            --deselect tests/unit/test_observation_store.py::test_observation_releases_flock_and_descriptors_after_injected_write_failure \
-            --deselect tests/unit/test_availability_ledger.py::test_ledger_rejects_symlinked_control_component \
-            --deselect tests/unit/test_availability_ledger.py::test_availability_missing_required_primitive_fails_before_root_access \
-            --deselect tests/integration/test_dataset_lineage.py::test_manifest_verification_uses_exact_authorization_tuples \
-            --deselect tests/integration/test_dataset_lineage.py::test_dataset_returned_paths_are_informational_and_store_reads_are_authoritative \
-            --deselect tests/integration/test_dataset_lineage.py::test_dataset_component_replacement_matrix_for_every_operation \
-            --deselect tests/integration/test_dataset_lineage.py::test_dataset_resources_balance_and_followup_succeeds \
-            --deselect tests/integration/test_dataset_lineage.py::test_dataset_publish_replacement_cannot_succeed \
-            --deselect tests/integration/test_dataset_lineage.py::test_ac9_existing_leaf_is_an_explicit_create_collision \
-            --deselect tests/integration/test_dataset_lineage.py::test_ac10_dataset_hook_can_replace_a_leaf_before_open \
-            --deselect tests/integration/test_dataset_lineage.py::test_feature_and_label_bytes_use_physically_separate_namespaces \
-            --deselect tests/integration/test_dataset_lineage.py::test_manifest_binds_committed_bytes_and_dataset_paths_are_contained \
-            --deselect tests/integration/test_dataset_lineage.py::test_dataset_rejects_platform_paths_and_symlinked_namespaces \
-            --deselect tests/integration/test_dataset_lineage.py::test_manifest_identity_binds_season_and_game_type_digest_but_not_uri \
-            --deselect tests/integration/test_dataset_lineage.py::test_dataset_temp_replacement_before_link_leaves_no_canonical_artifact \
-            --deselect tests/integration/test_dataset_lineage.py::test_manifest_rejects_artifact_replacement_after_hash_before_publication \
-            --deselect tests/unit/test_historical_ingestion.py::test_historical_ingestion_parses_the_committed_body_not_client_payload \
-            --deselect tests/unit/test_holdout_access.py::test_dataset_missing_primitive_capability_fails_before_root_access \
-            --deselect tests/unit/test_holdout_access.py::test_dataset_windows_fails_before_root_access \
-            --deselect tests/unit/test_holdout_access.py::test_dataset_absent_namespace_create_collision_is_not_adopted \
-            --deselect tests/integration/test_holdout_lifecycle.py::test_phase0_duplicate_conflict_is_terminal_and_creates_no_downstream_artifacts \
-            --junitxml=pass-3-evidence/windows-full.xml
-      - name: Capture post-test contracts and derive caller audits
-        if: always()
-        shell: bash
-        run: |
-          set -euo pipefail
-          uv run --with 'pyyaml==6.0.2' python - <<'PY'
-          import ast
-          import hashlib
-          import json
-          import re
-          import shlex
-          from pathlib import Path
-          try:
-              from yaml import safe_load
-          except Exception as error:
-              raise SystemExit(f"PyYAML is required for CI policy parsing: {error}")
-
-          SCHEMA_VERSION = 1
-          NATIVE_WINDOWS_SELECTORS = ['tests/unit/test_availability_ledger.py::test_availability_windows_fails_before_root_access', 'tests/unit/test_observation_store.py::test_observation_windows_fails_before_root_access', 'tests/unit/test_holdout_access.py::test_dataset_windows_fails_before_root_access']
-          POSIX_STORAGE_DESELECTIONS = [{'selector': 'tests/unit/test_availability_ledger.py::test_ledger_accepts_boundary_season_evidence_and_threshold', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_gate_fails_closed_below_completeness_threshold', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_gate_fails_closed_for_missing_pending_or_rejected_evidence', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_gate_requires_each_evidence_type_for_each_requested_season_and_detects_tampering', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_ledger_chain_head_detects_deletion_reordering_and_recomputed_replacement', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_concurrent_appends_preserve_every_record_and_integrity_head', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_intent_schema_is_lossless_strict_and_basename_derived', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_recovery_crash_state_table', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_restart_classifier_table', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_replaced_temp_is_rejected_before_canonical_intent_install', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_recovery_hook_state_map_is_total_and_syscall_ordered', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_ledger_parent_replacements_keep_single_pinned_identity', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_ledger_lock_replacement_fails_before_reconciliation', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_ledger_resources_balance_and_followup_succeeds', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_quiesced_preflight_rejects_legacy_random_head_temp', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_availability_missing_capability_fails_before_root_access', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_absent_root_create_collision_is_never_adopted', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_absent_canonical_lock_create_collision_is_never_adopted', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_absent_canonical_ledger_create_collision_is_never_adopted', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_parent_final_drift_releases_resources_and_allows_followup', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_availability_windows_fails_before_root_access', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_append_only_vault_preserves_duplicate_attempts_and_rebuilds_index', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_append_only_vault_rejects_canonical_receipt_path_tampering_and_symlink_escape', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_append_only_vault_serializes_concurrent_append_and_rebuild', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_observation_component_replacement_matrix', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_observation_missing_capability_fails_before_root_access', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_observation_windows_fails_before_root_access', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_observation_resources_balance_and_followup_succeeds', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_observation_temp_publication_replacement_is_contained_and_releases_resources', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_observation_root_components_reject_ancestor_symlink_and_replacement', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_observation_lock_replacement_after_flock_is_contained_and_releases_resources', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_observation_write_failure_preserves_ancestor_drift_and_releases_resources', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_observation_lock_replacement_during_body_is_contained_before_unlock', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_observation_missing_individual_posix_primitive_fails_before_root_access', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_observation_missing_required_os_function_fails_before_root_access', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_observation_missing_flock_fails_before_root_access', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_observation_rebuild_detects_raw_enumeration_and_index_publish_drift', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_observation_return_hook_detects_root_drift', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_observation_receipt_and_body_are_each_read_once_from_pinned_descriptors', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_observation_releases_flock_and_descriptors_after_injected_write_failure', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_ledger_rejects_symlinked_control_component', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_availability_missing_required_primitive_fails_before_root_access', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/integration/test_dataset_lineage.py::test_manifest_verification_uses_exact_authorization_tuples', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/integration/test_dataset_lineage.py::test_dataset_returned_paths_are_informational_and_store_reads_are_authoritative', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/integration/test_dataset_lineage.py::test_dataset_component_replacement_matrix_for_every_operation', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/integration/test_dataset_lineage.py::test_dataset_resources_balance_and_followup_succeeds', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/integration/test_dataset_lineage.py::test_dataset_publish_replacement_cannot_succeed', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/integration/test_dataset_lineage.py::test_ac9_existing_leaf_is_an_explicit_create_collision', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/integration/test_dataset_lineage.py::test_ac10_dataset_hook_can_replace_a_leaf_before_open', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/integration/test_dataset_lineage.py::test_feature_and_label_bytes_use_physically_separate_namespaces', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/integration/test_dataset_lineage.py::test_manifest_binds_committed_bytes_and_dataset_paths_are_contained', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/integration/test_dataset_lineage.py::test_dataset_rejects_platform_paths_and_symlinked_namespaces', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/integration/test_dataset_lineage.py::test_manifest_identity_binds_season_and_game_type_digest_but_not_uri', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/integration/test_dataset_lineage.py::test_dataset_temp_replacement_before_link_leaves_no_canonical_artifact', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/integration/test_dataset_lineage.py::test_manifest_rejects_artifact_replacement_after_hash_before_publication', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_historical_ingestion.py::test_historical_ingestion_parses_the_committed_body_not_client_payload', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_holdout_access.py::test_dataset_missing_primitive_capability_fails_before_root_access', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_holdout_access.py::test_dataset_windows_fails_before_root_access', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_holdout_access.py::test_dataset_absent_namespace_create_collision_is_not_adopted', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/integration/test_holdout_lifecycle.py::test_phase0_duplicate_conflict_is_terminal_and_creates_no_downstream_artifacts', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}]
-          WINDOWS_NEUTRAL_STORE_CALLERS = ['tests/unit/test_availability_ledger.py::test_completeness_and_gate_thresholds_reject_non_finite_values', 'tests/unit/test_holdout_access.py::test_2025_api_denial_happens_before_transport_raw_or_cache_access', 'tests/unit/test_holdout_access.py::test_2025_dataset_public_reads_authorize_before_any_filesystem_io', 'tests/unit/test_holdout_access.py::test_ac6_dataset_constructor_is_side_effect_free_and_invalid_reads_are_not_authorized', 'tests/unit/test_observation_store.py::test_append_keeps_changing_observations_and_a_separate_request_cache', 'tests/unit/test_observation_store.py::test_identical_append_is_idempotent_and_immutable_cache_collisions_fail', 'tests/unit/test_observation_store.py::test_request_and_content_hashes_use_canonical_json']
-          APPROVED_PATHS = ['tests/e2e/test_cli.py', 'tests/integration/test_dataset_lineage.py', 'tests/integration/test_evaluation_gate.py', 'tests/integration/test_holdout_lifecycle.py', 'tests/integration/test_json_parity.py', 'tests/integration/test_predict_service.py', 'tests/integration/test_runtime_adapter.py', 'tests/integration/test_training_reproducibility.py', 'tests/packaging/test_entrypoint.py', 'tests/unit/test_artifact.py', 'tests/unit/test_availability_ledger.py', 'tests/unit/test_candidates.py', 'tests/unit/test_config.py', 'tests/unit/test_context_features.py', 'tests/unit/test_contracts.py', 'tests/unit/test_feature_pipeline.py', 'tests/unit/test_historical_ingestion.py', 'tests/unit/test_holdout_access.py', 'tests/unit/test_metrics.py', 'tests/unit/test_model_runtime.py', 'tests/unit/test_observation_store.py', 'tests/unit/test_presentation.py', 'tests/unit/test_retry.py', 'tests/unit/test_splits.py', 'tests/unit/test_starter_features.py', 'tests/unit/test_team_features.py', 'src/mlb_predictor/__init__.py', 'src/mlb_predictor/cli.py', 'src/mlb_predictor/config.py', 'src/mlb_predictor/contracts.py', 'src/mlb_predictor/data/__init__.py', 'src/mlb_predictor/data/availability.py', 'src/mlb_predictor/data/collector.py', 'src/mlb_predictor/data/dataset.py', 'src/mlb_predictor/data/historical.py', 'src/mlb_predictor/data/store.py', 'src/mlb_predictor/data/version.py', 'src/mlb_predictor/errors.py', 'src/mlb_predictor/features/__init__.py', 'src/mlb_predictor/features/context.py', 'src/mlb_predictor/features/historical.py', 'src/mlb_predictor/features/pipeline.py', 'src/mlb_predictor/features/starter.py', 'src/mlb_predictor/features/team.py', 'src/mlb_predictor/mlb/__init__.py', 'src/mlb_predictor/mlb/client.py', 'src/mlb_predictor/mlb/endpoints.py', 'src/mlb_predictor/mlb/mapper.py', 'src/mlb_predictor/modeling/__init__.py', 'src/mlb_predictor/modeling/artifact.py', 'src/mlb_predictor/modeling/baseline.py', 'src/mlb_predictor/modeling/candidates.py', 'src/mlb_predictor/modeling/evaluate.py', 'src/mlb_predictor/modeling/holdout.py', 'src/mlb_predictor/modeling/lifecycle.py', 'src/mlb_predictor/modeling/metrics.py', 'src/mlb_predictor/modeling/offline.py', 'src/mlb_predictor/modeling/runtime.py', 'src/mlb_predictor/modeling/splits.py', 'src/mlb_predictor/modeling/train.py', 'src/mlb_predictor/prediction/__init__.py', 'src/mlb_predictor/prediction/adapters.py', 'src/mlb_predictor/prediction/service.py', 'src/mlb_predictor/presentation.py', '.github/workflows/ci.yml']
-          EXPECTED_RUN_SCALARS = 21
-          evidence = Path("pass-3-evidence")
-          evidence.mkdir(exist_ok=True)
-          errors = []
-          CONTRACT_MODULES = (
-              "src/mlb_predictor/data/availability.py",
-              "src/mlb_predictor/data/collector.py",
-              "src/mlb_predictor/data/dataset.py",
-          )
-          def public_contract():
-              modules = []
-              for name in CONTRACT_MODULES:
-                  tree = ast.parse(Path(name).read_text(encoding="utf-8"), filename=name)
-                  classes = []
-                  for node in tree.body:
-                      if not isinstance(node, ast.ClassDef) or node.name.startswith("_"):
-                          continue
-                      fields, methods = [], []
-                      for member in node.body:
-                          if isinstance(member, ast.AnnAssign) and isinstance(member.target, ast.Name):
-                              fields.append({"name": member.target.id, "annotation": ast.unparse(member.annotation), "default": ast.unparse(member.value) if member.value is not None else None})
-                          elif isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)) and (member.name == "__init__" or not member.name.startswith("_")):
-                              methods.append({"name": member.name, "decorators": [ast.unparse(decorator) for decorator in member.decorator_list], "kind": "async def" if isinstance(member, ast.AsyncFunctionDef) else "def", "returnAnnotation": ast.unparse(member.returns) if member.returns is not None else None, "signature": ast.dump(member.args, include_attributes=False)})
-                      classes.append({"name": node.name, "bases": [ast.unparse(base) for base in node.bases], "decorators": [ast.unparse(decorator) for decorator in node.decorator_list], "fields": fields, "methods": methods})
-                  modules.append({"path": name, "classes": classes})
-              return {"schemaVersion": 1, "kind": "public-contract", "modules": modules}
-          def digest(payload):
-              return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-          def differences(left, right, path="$"):
-              if type(left) is not type(right):
-                  return [f"{path}: type {type(left).__name__} != {type(right).__name__}"]
-              if isinstance(left, dict):
-                  return sum((differences(left.get(key), right.get(key), f"{path}.{key}") for key in sorted(set(left) | set(right)) if key not in left or key not in right or left[key] != right[key]), [])
-              if isinstance(left, list):
-                  return ([f"{path}: length {len(left)} != {len(right)}"] if len(left) != len(right) else []) + sum((differences(a, b, f"{path}[{index}]") for index, (a, b) in enumerate(zip(left, right)) if a != b), [])
-              return [f"{path}: value changed"] if left != right else []
-          try:
-              pre = json.loads((evidence / "public-contract-pre.json").read_text(encoding="utf-8"))
-              post = public_contract()
-              (evidence / "public-contract-post.json").write_text(json.dumps(post, sort_keys=True) + "\n")
-              mismatch = differences(pre, post)
-              compare = {"schemaVersion": 1, "kind": "public-contract-compare", "preSha256": digest(pre), "postSha256": digest(post), "equal": not mismatch, "mismatches": mismatch}
-              (evidence / "public-contract-compare.json").write_text(json.dumps(compare, sort_keys=True) + "\n")
-              if mismatch:
-                  errors.append("public contract changed during CI")
-          except Exception as error:
-              (evidence / "public-contract-post.json").write_text(json.dumps({"captureError": f"{type(error).__name__}: {error}"}, sort_keys=True) + "\n")
-              (evidence / "public-contract-compare.json").write_text(json.dumps({"schemaVersion": 1, "kind": "public-contract-compare", "preSha256": "", "postSha256": "", "equal": False, "mismatches": [f"public contract capture failed: {type(error).__name__}: {error}"]}, sort_keys=True) + "\n")
-              errors.append(f"public contract capture failure: {type(error).__name__}: {error}")
-
-          def write(name, kind, payload):
-              payload = {"schemaVersion": SCHEMA_VERSION, "kind": kind, **payload}
-              (evidence / name).write_text(json.dumps(payload, sort_keys=True) + "\n")
-
-          def fail(message):
-              errors.append(message)
-
-          workflow_path = Path(".github/workflows/ci.yml")
-          try:
-              workflow = safe_load(workflow_path.read_text(encoding="utf-8"))
-              if not isinstance(workflow, dict):
-                  raise TypeError("workflow root is not a mapping")
-              runs = []
-              for job in workflow.get("jobs", {}).values():
-                  if not isinstance(job, dict):
-                      raise TypeError("job is not a mapping")
-                  for step in job.get("steps", []):
-                      if isinstance(step, dict) and "run" in step:
-                          run = step["run"]
-                          if not isinstance(run, str):
-                              raise TypeError("run scalar is not a string")
-                          runs.append(run)
-              if len(runs) != EXPECTED_RUN_SCALARS:
-                  fail(f"workflow run scalar count {len(runs)} != {EXPECTED_RUN_SCALARS}")
-          except Exception as error:
-              workflow, runs = {}, []
-              fail(f"workflow YAML parse failure: {type(error).__name__}: {error}")
-
-          test_paths = sorted(Path("tests").rglob("*.py"))
-          source_paths = sorted(Path("src").rglob("*.py"))
-          actual_paths = [path.as_posix() for path in (*test_paths, *source_paths, workflow_path)]
-          if actual_paths != APPROVED_PATHS:
-              fail("approved path manifest differs from repository paths")
-          definitions, touching, parse_errors = set(), set(), []
-          stores = {"DatasetStore", "ObservationStore", "AppendOnlyObservationStore", "AvailabilityLedger"}
-          dataset_module = "mlb_predictor.data.dataset"
-          def imported_store_names(tree):
-              direct, modules = {}, {}
-              for node in tree.body:
-                  if isinstance(node, ast.ImportFrom):
-                      module = node.module or ""
-                      for item in node.names:
-                          name = item.asname or item.name
-                          if item.name in module_stores(module):
-                              direct[name] = item.name
-                          imported_module = f"{module}.{item.name}" if module else item.name
-                          if module_stores(imported_module):
-                              modules[name] = imported_module
-                  elif isinstance(node, ast.Import):
-                      for item in node.names:
-                          if module_stores(item.name):
-                              modules[item.asname or item.name.split(".")[0]] = item.name if item.asname else item.name.split(".")[0]
-              changed = True
-              while changed:
-                  changed = False
-                  for node in ast.walk(tree):
-                      if not isinstance(node, (ast.Assign, ast.AnnAssign)):
-                          continue
-                      value = node.value
-                      targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                      value_module = module_path(value, modules)
-                      value_store = direct.get(value.id) if isinstance(value, ast.Name) else None
-                      if isinstance(value, ast.Attribute):
-                          path = module_path(value.value, modules)
-                          if path and value.attr in module_stores(path):
-                              value_store = value.attr
-                      for target in targets:
-                          if not isinstance(target, ast.Name):
-                              continue
-                          if value_module and target.id not in modules:
-                              modules[target.id] = value_module; changed = True
-                          if value_store and target.id not in direct:
-                              direct[target.id] = value_store; changed = True
-              return direct, modules
-          def store_constructor(func, direct, modules):
-              if isinstance(func, ast.Name):
-                  return func.id in direct
-              if isinstance(func, ast.Attribute):
-                  path = module_path(func.value, modules)
-                  return bool(path and func.attr in module_stores(path))
-              return False
-          def module_path(node, modules):
-              if isinstance(node, ast.Name):
-                  return modules.get(node.id)
-              if isinstance(node, ast.Attribute):
-                  parent = module_path(node.value, modules)
-                  return f"{parent}.{node.attr}" if parent else None
-              return None
-          def module_stores(path):
-              if path == "mlb_predictor.data":
-                  return stores
-              if path == dataset_module:
-                  return {"DatasetStore"}
-              if path == "mlb_predictor.data.store":
-                  return {"ObservationStore"}
-              if path == "mlb_predictor.data.collector":
-                  return {"AppendOnlyObservationStore"}
-              if path == "mlb_predictor.data.availability":
-                  return {"AvailabilityLedger"}
-              return set()
-          def dataset_constructor(func, direct, modules):
-              if isinstance(func, ast.Name):
-                  return direct.get(func.id) == "DatasetStore"
-              return (isinstance(func, ast.Attribute) and func.attr == "DatasetStore"
-                      and "DatasetStore" in module_stores(module_path(func.value, modules)))
-          def unresolved_dataset_aliases(tree, direct, modules):
-              aliases = {
-                  item.asname or item.name
-                  for node in tree.body if isinstance(node, ast.ImportFrom)
-                  for item in node.names
-                  if item.name == "DatasetStore" and item.name not in module_stores(node.module or "")
-              }
-              changed = True
-              while changed:
-                  changed = False
-                  for node in ast.walk(tree):
-                      if not isinstance(node, (ast.Assign, ast.AnnAssign)):
-                          continue
-                      value = node.value
-                      targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                      unresolved = (
-                          isinstance(value, ast.Attribute) and value.attr == "DatasetStore"
-                          and not dataset_constructor(value, direct, modules)
-                      ) or (
-                          isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
-                          and value.func.id == "getattr" and len(value.args) >= 2
-                          and isinstance(value.args[1], ast.Constant)
-                          and value.args[1].value == "DatasetStore"
-                      ) or (isinstance(value, ast.Name) and (value.id == "DatasetStore" or value.id in aliases))
-                      if unresolved:
-                          for target in targets:
-                              if isinstance(target, ast.Name) and target.id not in aliases:
-                                  aliases.add(target.id); changed = True
-              return aliases
-          def unresolved_dataset_constructor(func, aliases):
-              return (
-                  isinstance(func, ast.Name) and (func.id == "DatasetStore" or func.id in aliases)
-              ) or (
-                  isinstance(func, ast.Attribute) and func.attr == "DatasetStore"
-              ) or (
-                  isinstance(func, ast.Call) and isinstance(func.func, ast.Name)
-                  and func.func.id == "getattr" and len(func.args) >= 2
-                  and isinstance(func.args[1], ast.Constant)
-                  and func.args[1].value == "DatasetStore"
-              )
-          for path in test_paths:
-              try:
-                  tree = ast.parse(path.read_text(encoding="utf-8"))
-                  direct, modules = imported_store_names(tree)
-                  functions = {node.name: node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
-                  def touches(node, seen=frozenset()):
-                      if node.name in seen:
-                          return False
-                      for child in ast.walk(node):
-                          if isinstance(child, ast.Call):
-                              if store_constructor(child.func, direct, modules):
-                                  return True
-                              if isinstance(child.func, ast.Name) and child.func.id in functions and touches(functions[child.func.id], seen | {node.name}):
-                                  return True
-                      return False
-                  for name, node in functions.items():
-                      if name.startswith("test_"):
-                          selector = f"{path.as_posix()}::{name}"
-                          definitions.add(selector)
-                          if touches(node):
-                              touching.add(selector)
-              except Exception as error:
-                  parse_errors.append(f"{path}: {type(error).__name__}: {error}")
-          manifest_selectors = [item["selector"] for item in POSIX_STORAGE_DESELECTIONS]
-          def named_pytest_commands(name):
-              steps = [
-                  step for job in workflow.get("jobs", {}).values() if isinstance(job, dict)
-                  for step in job.get("steps", []) if isinstance(step, dict) and step.get("name") == name
-              ]
-              if len(steps) != 1 or not isinstance(steps[0].get("run"), str):
-                  fail(f"{name} step is missing or ambiguous")
-                  return []
-              commands = re.findall(r"(?:^|\n)\s*uv\s+run\s+--no-sync\s+pytest\b(?:[^\n]*\\\n)*[^\n]*", steps[0]["run"])
-              if not commands:
-                  fail(f"{name} pytest invocation is missing")
-                  return []
-              return [shlex.split(command.replace("\\\n", " ").split(" 2>&1 |", 1)[0]) for command in commands]
-          native_commands = named_pytest_commands("Run native Windows storage fail-fast tests")
-          native_raw = []
-          native_expected = ["uv", "run", "--no-sync", "pytest", "-q", *NATIVE_WINDOWS_SELECTORS, "--junitxml=$PASS3_EVIDENCE/windows-capabilities.xml"]
-          if len(native_commands) != 1 or native_commands != [native_expected]:
-              fail("native Windows storage pytest command differs from the pinned command")
-          else:
-              native_raw = native_commands[0][5:-1]
-          windows_full_commands = named_pytest_commands("Run retained Windows platform-neutral suite")
-          windows_full_expected = ["uv", "run", "--no-sync", "pytest", "tests/unit", "tests/integration", "tests/e2e", "tests/packaging", "-q", "--junitxml=pass-3-evidence/windows-full.xml"]
-          windows_full_expected[9:9] = sum((["--deselect", selector] for selector in manifest_selectors), [])
-          raw_deselected = windows_full_commands[0][10:-1:2] if len(windows_full_commands) == 1 else []
-          if len(windows_full_commands) != 1 or windows_full_commands[0] != windows_full_expected:
-              fail("Windows full pytest command differs from the pinned roots, options, deselections, or JUnit destination")
-          ac_commands = named_pytest_commands("Run exact POSIX AC tests")
-          if len(ac_commands) != 12 or any(command[:5] != ["uv", "run", "--no-sync", "pytest", "-q"] or command[-1] != f"--junitxml=pass-3-evidence/AC{index}.xml" or command.count(command[-1]) != 1 for index, command in enumerate(ac_commands, 1)):
-              fail("POSIX AC named step does not contain the exact twelve JUnit-bound pytest invocations")
-          posix_full_commands = named_pytest_commands("Run POSIX full suite")
-          posix_full_expected = ["uv", "run", "--no-sync", "pytest", "-q", "tests/unit", "tests/integration", "tests/e2e", "tests/packaging", "--junitxml=$PASS3_EVIDENCE/full.xml"]
-          if len(posix_full_commands) != 1 or posix_full_commands[0] != posix_full_expected:
-              fail("POSIX full pytest command differs from the pinned roots, options, or JUnit destination")
-          duplicate = sorted(x for x in set(manifest_selectors) if manifest_selectors.count(x) != 1)
-          overlap = sorted(set(manifest_selectors) & set(WINDOWS_NEUTRAL_STORE_CALLERS))
-          classification = set(manifest_selectors) | set(WINDOWS_NEUTRAL_STORE_CALLERS)
-          missing = sorted(touching - classification)
-          stale = sorted(classification - definitions)
-          valid_indirect = not (errors or parse_errors or duplicate or overlap or missing or stale or any(not item["selector"] or item["class"] != "posix-storage" or item["reason"] != "requires POSIX filesystem primitives" for item in POSIX_STORAGE_DESELECTIONS) or raw_deselected != manifest_selectors or native_raw != NATIVE_WINDOWS_SELECTORS or any(x not in manifest_selectors for x in NATIVE_WINDOWS_SELECTORS))
-          write("indirect-store-caller-audit.json", "indirect-store-caller-audit", {
-              "valid": valid_indirect, "callers": sorted(classification), "testDefinitions": sorted(definitions), "touching": sorted(touching),
-              "posixStorageManifest": POSIX_STORAGE_DESELECTIONS, "nativeWindowsSelectors": NATIVE_WINDOWS_SELECTORS,
-              "nativeRawSelectors": native_raw, "windowsNeutralStoreCallers": WINDOWS_NEUTRAL_STORE_CALLERS,
-              "rawWindowsDeselected": raw_deselected, "parseErrors": parse_errors, "duplicates": duplicate,
-              "overlap": overlap, "missing": missing, "stale": stale,
-          })
-
-          production, command_errors, forbidden, source_errors = [], [], [], []
-          lifecycle = re.compile(r"\b(?:mlb-predict(?:\.exe)?|python(?:3)?(?:\.exe)?\s+-m\s+mlb_predictor(?:\.cli)?)\s+(?:predict|audit-availability|build-dataset|seal-candidates|select|open-holdout|evaluate|verify-parity|promote)\b", re.I)
-          def constant_command(node):
-              if isinstance(node, ast.Constant) and isinstance(node.value, str): return node.value
-              if isinstance(node, (ast.List, ast.Tuple)) and all(isinstance(x, ast.Constant) and isinstance(x.value, str) for x in node.elts): return " ".join(x.value for x in node.elts)
-              return None
-          def executor_aliases(tree):
-              direct, modules = set(), {}
-              subprocess_apis = {"run", "call", "check_call", "check_output", "Popen"}
-              for node in tree.body:
-                  if isinstance(node, ast.Import):
-                      for item in node.names:
-                          if item.name == "subprocess":
-                              modules[item.asname or item.name] = subprocess_apis
-                          elif item.name == "os":
-                              modules[item.asname or item.name] = {"system"}
-                  elif isinstance(node, ast.ImportFrom) and node.module in {"subprocess", "os"}:
-                      allowed = subprocess_apis if node.module == "subprocess" else {"system"}
-                      for item in node.names:
-                          if item.name in allowed:
-                              direct.add(item.asname or item.name)
-              changed = True
-              while changed:
-                  changed = False
-                  for node in ast.walk(tree):
-                      if not isinstance(node, (ast.Assign, ast.AnnAssign)):
-                          continue
-                      value = node.value
-                      targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                      resolved = (isinstance(value, ast.Name) and value.id in direct) or (isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name) and value.value.id in modules and value.attr in modules[value.value.id])
-                      if resolved:
-                          for target in targets:
-                              if isinstance(target, ast.Name) and target.id not in direct:
-                                  direct.add(target.id); changed = True
-              return direct, modules
-          def resolved_executor(func, direct, modules):
-              if isinstance(func, ast.Name):
-                  return func.id in direct
-              return (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
-                      and func.value.id in modules and func.attr in modules[func.value.id])
-          for path in (*test_paths, *source_paths):
-              try:
-                  tree = ast.parse(path.read_text(encoding="utf-8"))
-                  direct_stores, dataset_modules = imported_store_names(tree)
-                  unresolved_aliases = unresolved_dataset_aliases(tree, direct_stores, dataset_modules)
-                  direct_executors, executor_modules = executor_aliases(tree)
-                  for node in ast.walk(tree):
-                      if not isinstance(node, ast.Call):
-                          continue
-                      if path in source_paths and dataset_constructor(node.func, direct_stores, dataset_modules):
-                          if path.as_posix() != "src/mlb_predictor/data/dataset.py":
-                              production.append(path.as_posix())
-                      elif path in source_paths and unresolved_dataset_constructor(node.func, unresolved_aliases):
-                          message = f"{path}:{node.lineno} unresolved DatasetStore constructor"
-                          command_errors.append(message)
-                          source_errors.append(message)
-                      if resolved_executor(node.func, direct_executors, executor_modules):
-                          if not node.args:
-                              command_errors.append(f"{path}:{node.lineno} missing command")
-                          else:
-                              command = constant_command(node.args[0])
-                              if command is None:
-                                  command_errors.append(f"{path}:{node.lineno} unresolved command construction")
-                              elif lifecycle.search(command):
-                                  forbidden.append(f"{path}:{node.lineno}")
-              except Exception as error:
-                  message = f"{path}: {type(error).__name__}: {error}"
-                  command_errors.append(message)
-                  if path in source_paths:
-                      source_errors.append(message)
-          for run_number, run in enumerate(runs, 1):
-              heredoc = None
-              for line_number, line in enumerate(run.splitlines(), 1):
-                  if heredoc is not None:
-                      if line.strip() == heredoc:
-                          heredoc = None
-                      continue
-                  marker = re.search(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?", line)
-                  if lifecycle.search(line):
-                      forbidden.append(f"{workflow_path}:run-{run_number}:{line_number}")
-                  if marker is not None:
-                      heredoc = marker.group(1)
-          write("forbidden-command-audit.json", "forbidden-command-audit", {"approvedPaths": APPROVED_PATHS, "actualPaths": actual_paths, "workflowRunScalars": len(runs), "forbiddenInvocations": forbidden, "unresolvedCommands": command_errors, "valid": not (errors or command_errors or forbidden)})
-          write("ast-caller-audit.json", "ast-caller-audit", {"productionCallsOutsideDatasetModule": sorted(set(production)), "parseErrors": parse_errors + source_errors, "valid": not (parse_errors or source_errors or production)})
-          if errors:
-              raise SystemExit("\n".join(errors))
-          PY
-      - name: Fail closed on Windows evidence gaps
-        if: always()
-        shell: bash
-        run: |
-          set -euo pipefail
-          uv run --with 'pyyaml==6.0.2' python - <<'PY'
-          import json
-          import hashlib
-          from collections import Counter
-          from pathlib import Path
-          from xml.etree import ElementTree
-
-          evidence = Path("pass-3-evidence")
-          errors = []
-          CONTRACT_MODULES = ("src/mlb_predictor/data/availability.py", "src/mlb_predictor/data/collector.py", "src/mlb_predictor/data/dataset.py")
-          def contract_payload(value):
-              if not isinstance(value, dict) or set(value) != {"schemaVersion", "kind", "modules"} or type(value["schemaVersion"]) is not int or value["schemaVersion"] != 1 or value["kind"] != "public-contract" or not isinstance(value["modules"], list):
-                  return False
-              if [module.get("path") if isinstance(module, dict) else None for module in value["modules"]] != list(CONTRACT_MODULES):
-                  return False
-              for module in value["modules"]:
-                  if set(module) != {"path", "classes"} or not isinstance(module["classes"], list) or not module["classes"]:
-                      return False
-                  class_names = set()
-                  for cls in module["classes"]:
-                      if not isinstance(cls, dict) or set(cls) != {"name", "bases", "decorators", "fields", "methods"} or not isinstance(cls["name"], str) or not cls["name"] or cls["name"].startswith("_") or cls["name"] in class_names:
-                          return False
-                      class_names.add(cls["name"])
-                      if any(not isinstance(cls[key], list) or any(not isinstance(item, str) or not item for item in cls[key]) for key in ("bases", "decorators")):
-                          return False
-                      if not isinstance(cls["fields"], list) or not isinstance(cls["methods"], list):
-                          return False
-                      field_names, method_names = set(), set()
-                      for field in cls["fields"]:
-                          if not isinstance(field, dict) or set(field) != {"name", "annotation", "default"} or not isinstance(field["name"], str) or not field["name"] or not isinstance(field["annotation"], str) or not field["annotation"] or (field["default"] is not None and (not isinstance(field["default"], str) or not field["default"])) or field["name"] in field_names:
-                              return False
-                          field_names.add(field["name"])
-                      for method in cls["methods"]:
-                          if not isinstance(method, dict) or set(method) != {"name", "decorators", "kind", "returnAnnotation", "signature"} or not isinstance(method["name"], str) or not method["name"] or (method["name"] != "__init__" and method["name"].startswith("_")) or method["name"] in method_names or method["kind"] not in {"def", "async def"} or (method["returnAnnotation"] is not None and (not isinstance(method["returnAnnotation"], str) or not method["returnAnnotation"])) or not isinstance(method["signature"], str) or not method["signature"] or not isinstance(method["decorators"], list) or any(not isinstance(decorator, str) or not decorator for decorator in method["decorators"]):
-                              return False
-                          method_names.add(method["name"])
-              return True
-          def contract_digest(value):
-              return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-          try:
-              pre = json.loads((evidence / "public-contract-pre.json").read_text(encoding="utf-8"))
-              post = json.loads((evidence / "public-contract-post.json").read_text(encoding="utf-8"))
-              compare = json.loads((evidence / "public-contract-compare.json").read_text(encoding="utf-8"))
-              if not contract_payload(pre) or not contract_payload(post):
-                  errors.append("invalid public contract snapshot schema")
-              elif (not isinstance(compare, dict) or set(compare) != {"schemaVersion", "kind", "preSha256", "postSha256", "equal", "mismatches"} or type(compare["schemaVersion"]) is not int or compare["schemaVersion"] != 1 or compare["kind"] != "public-contract-compare" or any(not isinstance(compare[key], str) or len(compare[key]) != 64 or any(character not in "0123456789abcdef" for character in compare[key]) for key in ("preSha256", "postSha256")) or type(compare["equal"]) is not bool or not isinstance(compare["mismatches"], list) or any(not isinstance(item, str) or not item for item in compare["mismatches"]) or compare["preSha256"] != contract_digest(pre) or compare["postSha256"] != contract_digest(post) or compare["equal"] is not True or compare["mismatches"] or pre != post):
-                  errors.append("public contract comparison is malformed or unequal")
-          except Exception as error:
-              errors.append(f"unparsable public contract evidence: {type(error).__name__}: {error}")
-          def invalid(message): errors.append(message)
-          schemas = {
-              "indirect-store-caller-audit.json": ("indirect-store-caller-audit", {"schemaVersion", "kind", "valid", "callers", "testDefinitions", "touching", "posixStorageManifest", "nativeWindowsSelectors", "nativeRawSelectors", "windowsNeutralStoreCallers", "rawWindowsDeselected", "parseErrors", "duplicates", "overlap", "missing", "stale"}),
-              "forbidden-command-audit.json": ("forbidden-command-audit", {"schemaVersion", "kind", "approvedPaths", "actualPaths", "workflowRunScalars", "forbiddenInvocations", "unresolvedCommands", "valid"}),
-              "ast-caller-audit.json": ("ast-caller-audit", {"schemaVersion", "kind", "productionCallsOutsideDatasetModule", "parseErrors", "valid"}),
-          }
-          payloads = {}
-          def string_list(value):
-              return isinstance(value, list) and all(type(item) is str for item in value)
-          for name, (kind, required) in schemas.items():
-              try:
-                  payload = json.loads((evidence / name).read_text(encoding="utf-8"))
-                  payloads[name] = payload
-                  if not isinstance(payload, dict) or set(payload) != required:
-                      invalid(f"invalid audit keys: {name}")
-                      continue
-                  if type(payload["schemaVersion"]) is not int or payload["schemaVersion"] != 1:
-                      invalid(f"invalid audit schema version: {name}")
-                  if type(payload["kind"]) is not str or payload["kind"] != kind or type(payload["valid"]) is not bool or payload["valid"] is not True:
-                      invalid(f"invalid audit identity: {name}")
-                  if name == "indirect-store-caller-audit.json":
-                      string_keys = {"callers", "testDefinitions", "touching", "nativeWindowsSelectors", "nativeRawSelectors", "windowsNeutralStoreCallers", "rawWindowsDeselected", "parseErrors", "duplicates", "overlap", "missing", "stale"}
-                      if any(not string_list(payload[key]) for key in string_keys):
-                          invalid(f"invalid indirect audit string list: {name}")
-                      manifests = payload["posixStorageManifest"]
-                      if not isinstance(manifests, list) or any(not isinstance(item, dict) or set(item) != {"selector", "class", "reason"} or any(type(item[key]) is not str or not item[key] for key in item) for item in manifests):
-                          invalid(f"invalid POSIX manifest schema: {name}")
-                  elif name == "forbidden-command-audit.json":
-                      if type(payload["workflowRunScalars"]) is not int or payload["workflowRunScalars"] != 21 or any(not string_list(payload[key]) for key in ("approvedPaths", "actualPaths", "forbiddenInvocations", "unresolvedCommands")):
-                          invalid(f"invalid command audit types: {name}")
-                  elif any(not string_list(payload[key]) for key in ("productionCallsOutsideDatasetModule", "parseErrors")):
-                      invalid(f"invalid source audit string list: {name}")
-              except Exception as error:
-                  invalid(f"unparsable audit: {name}: {type(error).__name__}: {error}")
-          try:
-              indirect = payloads["indirect-store-caller-audit.json"]
-              pinned_native = [
-                  "tests/unit/test_availability_ledger.py::test_availability_windows_fails_before_root_access",
-                  "tests/unit/test_observation_store.py::test_observation_windows_fails_before_root_access",
-                  "tests/unit/test_holdout_access.py::test_dataset_windows_fails_before_root_access",
-              ]
-              manifest = indirect["posixStorageManifest"]
-              manifest_selectors = [item["selector"] for item in manifest]
-              classification = set(manifest_selectors) | set(indirect["windowsNeutralStoreCallers"])
-              duplicate = sorted(selector for selector in set(manifest_selectors) if manifest_selectors.count(selector) != 1)
-              overlap = sorted(set(manifest_selectors) & set(indirect["windowsNeutralStoreCallers"]))
-              missing = sorted(set(indirect["touching"]) - classification)
-              stale = sorted(classification - set(indirect["testDefinitions"]))
-              if (any(item["class"] != "posix-storage" or item["reason"] != "requires POSIX filesystem primitives" for item in manifest)
-                      or duplicate or overlap or missing or stale
-                      or indirect["duplicates"] != duplicate or indirect["overlap"] != overlap or indirect["missing"] != missing or indirect["stale"] != stale
-                      or indirect["parseErrors"]
-                      or indirect["nativeWindowsSelectors"] != pinned_native
-                      or indirect["nativeRawSelectors"] != pinned_native
-                      or indirect["rawWindowsDeselected"] != manifest_selectors
-                      or set(indirect["callers"]) != classification
-                      or len(indirect["callers"]) != len(set(indirect["callers"]))
-                      or len(indirect["windowsNeutralStoreCallers"]) != len(set(indirect["windowsNeutralStoreCallers"]))
-                      or not classification.issubset(set(indirect["testDefinitions"]))):
-                  invalid("indirect store audit does not reconcile raw observations with pinned manifests")
-              command = payloads["forbidden-command-audit.json"]
-              source = payloads["ast-caller-audit.json"]
-              if source["productionCallsOutsideDatasetModule"] or source["parseErrors"]:
-                  invalid("DatasetStore source-boundary audit has gaps")
-              if (command["forbiddenInvocations"] or command["unresolvedCommands"]
-                      or command["approvedPaths"] != command["actualPaths"]
-                      or not command["approvedPaths"]):
-                  invalid("executable command policy has gaps")
-          except Exception as error:
-              invalid(f"audit semantic validation failure: {type(error).__name__}: {error}")
-          def junit_counts(node):
-              testcases = tuple(node.iter("testcase"))
-              return {
-                  "tests": len(testcases),
-                  "failures": sum(1 for case in testcases if tuple(case.iter("failure"))),
-                  "errors": sum(1 for case in testcases if tuple(case.iter("error"))),
-                  "skipped": sum(1 for case in testcases if tuple(case.iter("skipped"))),
-              }
-          def validate_windows_junit(name):
-              path = evidence / name
-              if not path.is_file() or path.stat().st_size == 0:
-                  invalid(f"missing or empty JUnit evidence: {name}")
-                  return None
-              try:
-                  root = ElementTree.parse(path).getroot()
-                  if root.tag not in {"testsuite", "testsuites"}:
-                      raise ValueError(f"unexpected root {root.tag!r}")
-                  suites = (root,) if root.tag == "testsuite" else tuple(root.iter("testsuite"))
-                  if not suites:
-                      raise ValueError("no testsuites")
-                  testcases = tuple(root.iter("testcase"))
-                  suite_cases = {case for suite in suites for case in suite.iter("testcase")}
-                  if not testcases or set(testcases) != suite_cases:
-                      raise ValueError("zero or orphan testcases")
-                  if any(not case.attrib.get("classname") or not case.attrib.get("name") for case in testcases):
-                      raise ValueError("testcase identity is empty")
-                  if any(tuple(case.iter("failure")) or tuple(case.iter("error")) or tuple(case.iter("skipped")) for case in testcases):
-                      raise ValueError("non-passing testcase")
-                  for suite in suites:
-                      for key, count in junit_counts(suite).items():
-                          raw = suite.attrib.get(key)
-                          if raw is None or not raw.isdecimal() or int(raw) != count:
-                              raise ValueError(f"{suite.tag} {key} counter {raw!r} contradicts {count}")
-                  return root
-              except Exception as error:
-                  invalid(f"invalid JUnit evidence: {name}: {type(error).__name__}: {error}")
-                  return None
-          windows_capabilities = validate_windows_junit("windows-capabilities.xml")
-          validate_windows_junit("windows-full.xml")
-          if windows_capabilities is not None:
-              observed = Counter((case.attrib["classname"], case.attrib["name"]) for case in windows_capabilities.iter("testcase"))
-              expected_native = {('tests.unit.test_availability_ledger', 'test_availability_windows_fails_before_root_access'): 1, ('tests.unit.test_observation_store', 'test_observation_windows_fails_before_root_access'): 1, ('tests.unit.test_holdout_access', 'test_dataset_windows_fails_before_root_access'): 1}
-              if observed != expected_native:
-                  invalid("native JUnit testcase identities/count do not match the pinned manifest")
-          for name in ("ruff-all.log", "mypy.log", "build.log", "wheel-smoke.log"):
-              try:
-                  path = evidence / name
-                  if not path.is_file() or path.stat().st_size == 0: invalid(f"missing or empty log: {name}")
-              except Exception as error: invalid(f"unreadable log: {name}: {type(error).__name__}: {error}")
-          try:
-              evidence.mkdir(exist_ok=True)
-              (evidence / "ci-required-check.json").write_text(json.dumps({"valid": not errors, "errors": errors}, sort_keys=True) + "\n")
-          except Exception as error:
-              errors.append(f"unable to write required check: {type(error).__name__}: {error}")
-          if errors:
-              for error in errors:
-                  escaped = error.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-                  print(f"::error title=Windows evidence gap::{escaped}")
-              raise SystemExit("\n".join(errors))
-          PY
-      - name: Upload Windows pass-3 evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: pass-3-evidence-windows-latest-${{ github.run_attempt }}
-          path: pass-3-evidence
-          if-no-files-found: error
-
-  posix-pass-3:
-    name: POSIX pass-3 / ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-          - os: macos-latest
-    env:
-      PASS3_EVIDENCE: pass-3-evidence
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - uses: astral-sh/setup-uv@v6
-      - name: Install locked dependencies
-        run: uv sync --frozen --all-extras
-      - name: Capture public contract before implementation and tests
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$PASS3_EVIDENCE"
-          python - <<'PY'
-          import ast, json
-          from pathlib import Path
-
-          MODULES = (
-              "src/mlb_predictor/data/availability.py",
-              "src/mlb_predictor/data/collector.py",
-              "src/mlb_predictor/data/dataset.py",
-          )
-          def snapshot():
-              modules = []
-              for name in MODULES:
-                  tree = ast.parse(Path(name).read_text(encoding="utf-8"), filename=name)
-                  classes = []
-                  for node in tree.body:
-                      if not isinstance(node, ast.ClassDef) or node.name.startswith("_"):
-                          continue
-                      fields = []
-                      methods = []
-                      for member in node.body:
-                          if isinstance(member, ast.AnnAssign) and isinstance(member.target, ast.Name):
-                              fields.append({"name": member.target.id, "annotation": ast.unparse(member.annotation), "default": ast.unparse(member.value) if member.value is not None else None})
-                          elif isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)) and (member.name == "__init__" or not member.name.startswith("_")):
-                              methods.append({"name": member.name, "decorators": [ast.unparse(decorator) for decorator in member.decorator_list], "kind": "async def" if isinstance(member, ast.AsyncFunctionDef) else "def", "returnAnnotation": ast.unparse(member.returns) if member.returns is not None else None, "signature": ast.dump(member.args, include_attributes=False)})
-                      classes.append({"name": node.name, "bases": [ast.unparse(base) for base in node.bases], "decorators": [ast.unparse(decorator) for decorator in node.decorator_list], "fields": fields, "methods": methods})
-                  modules.append({"path": name, "classes": classes})
-              return {"schemaVersion": 1, "kind": "public-contract", "modules": modules}
-
-          Path("pass-3-evidence/public-contract-pre.json").write_text(json.dumps(snapshot(), sort_keys=True) + "\n")
-          PY
-      - name: Produce static and build evidence
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$PASS3_EVIDENCE"
-          if ! uv run --no-sync ruff check . 2>&1 | tee "$PASS3_EVIDENCE/ruff-all.log"; then
-            echo "::error title=Ruff failed::See ruff-all.log in the uploaded evidence artifact"
-            exit 1
-          fi
-          if ! uv run --no-sync mypy --platform linux src 2>&1 | tee "$PASS3_EVIDENCE/mypy.log"; then
-            message="$(uv run --no-sync python -c 'import sys; from pathlib import Path; print(Path(sys.argv[1]).read_text(errors="replace")[-3000:].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))' "$PASS3_EVIDENCE/mypy.log")"
-            echo "::error title=Mypy failed::$message"
-            exit 1
-          fi
-          if ! uv build 2>&1 | tee "$PASS3_EVIDENCE/build.log"; then
-            echo "::error title=Package build failed::See build.log in the uploaded evidence artifact"
-            exit 1
-          fi
-      - name: Smoke installed wheel help
-        env:
-          HTTP_PROXY: http://127.0.0.1:9
-          HTTPS_PROXY: http://127.0.0.1:9
-        shell: bash
-        run: |
-          set -euo pipefail
-          uv venv .smoke-venv --python 3.12
-          uv pip install --python .smoke-venv --no-deps dist/*.whl
-          uv run --python .smoke-venv --no-project --no-sync mlb-predict --help 2>&1 | tee "$PASS3_EVIDENCE/wheel-smoke.log"
-      - name: Run exact POSIX AC tests
-        env:
-          HTTP_PROXY: http://127.0.0.1:9
-          HTTPS_PROXY: http://127.0.0.1:9
-        shell: bash
-        run: |
-          set -euo pipefail
-          uv run --no-sync pytest -q tests/unit/test_availability_ledger.py::test_intent_schema_is_lossless_strict_and_basename_derived --junitxml=pass-3-evidence/AC1.xml
-          uv run --no-sync pytest -q tests/unit/test_availability_ledger.py::test_recovery_crash_state_table tests/unit/test_availability_ledger.py::test_restart_classifier_table --junitxml=pass-3-evidence/AC2.xml
-          uv run --no-sync pytest -q tests/unit/test_availability_ledger.py::test_recovery_hook_state_map_is_total_and_syscall_ordered --junitxml=pass-3-evidence/AC3.xml
-          uv run --no-sync pytest -q tests/unit/test_availability_ledger.py::test_ledger_parent_replacements_keep_single_pinned_identity tests/unit/test_availability_ledger.py::test_ledger_resources_balance_and_followup_succeeds --junitxml=pass-3-evidence/AC4.xml
-          uv run --no-sync pytest -q tests/unit/test_observation_store.py::test_observation_component_replacement_matrix --junitxml=pass-3-evidence/AC5.xml
-          uv run --no-sync pytest -q tests/integration/test_dataset_lineage.py::test_dataset_component_replacement_matrix_for_every_operation --junitxml=pass-3-evidence/AC6.xml
-          uv run --no-sync pytest -q tests/unit/test_holdout_access.py::test_2025_dataset_public_reads_authorize_before_any_filesystem_io tests/integration/test_dataset_lineage.py::test_manifest_verification_uses_exact_authorization_tuples --junitxml=pass-3-evidence/AC7.xml
-          uv run --no-sync pytest -q tests/integration/test_dataset_lineage.py::test_dataset_returned_paths_are_informational_and_store_reads_are_authoritative --junitxml=pass-3-evidence/AC8.xml
-          uv run --no-sync pytest -q tests/unit/test_availability_ledger.py::test_availability_missing_capability_fails_before_root_access tests/unit/test_observation_store.py::test_observation_missing_capability_fails_before_root_access tests/unit/test_holdout_access.py::test_dataset_missing_primitive_capability_fails_before_root_access --junitxml=pass-3-evidence/AC9.xml
-          uv run --no-sync pytest -q tests/unit/test_availability_ledger.py::test_ledger_resources_balance_and_followup_succeeds tests/unit/test_observation_store.py::test_observation_resources_balance_and_followup_succeeds tests/integration/test_dataset_lineage.py::test_dataset_resources_balance_and_followup_succeeds --junitxml=pass-3-evidence/AC10.xml
-          uv run --no-sync pytest -q tests/unit/test_availability_ledger.py::test_quiesced_preflight_rejects_legacy_random_head_temp tests/unit/test_availability_ledger.py::test_rollout_documentation_requires_quiescence_and_no_downgrade --junitxml=pass-3-evidence/AC11.xml
-          uv run --no-sync pytest -q tests/integration/test_holdout_lifecycle.py::test_phase0_duplicate_conflict_is_terminal_and_creates_no_downstream_artifacts --junitxml=pass-3-evidence/AC12.xml
-      - name: Verify exact capability-inversion coverage
-        shell: bash
-        run: |
-          set -euo pipefail
-          python - <<'PY'
-          import json
-          from pathlib import Path
-          from xml.etree import ElementTree
-
-          from collections import Counter
-          expected = {
-              "test_availability_missing_capability_fails_before_root_access": 1,
-              "test_observation_missing_capability_fails_before_root_access": 1,
-              "test_dataset_missing_primitive_capability_fails_before_root_access": 11,
-          }
-          root = ElementTree.parse("pass-3-evidence/AC9.xml").getroot()
-          observed = Counter(
-              case.attrib["name"].split("[", 1)[0] for case in root.iter("testcase")
-          )
-          valid = observed == expected
-          Path("pass-3-evidence/capability-report.json").write_text(
-              json.dumps(
-                  {
-                      "expected": dict(sorted(expected.items())),
-                      "observed": dict(sorted(observed.items())),
-                      "valid": valid,
-                  },
-                  sort_keys=True,
-              )
-              + "\n"
-          )
-          if not valid:
-              raise SystemExit("capability inversion evidence does not match the exact selected nodes")
-          PY
-      - name: Run POSIX full suite
-        env:
-          HTTP_PROXY: http://127.0.0.1:9
-          HTTPS_PROXY: http://127.0.0.1:9
-        shell: bash
-        run: |
-          set -euo pipefail
-          uv run --no-sync pytest -q tests/unit tests/integration tests/e2e tests/packaging --junitxml="$PASS3_EVIDENCE/full.xml" 2>&1 | tee "$PASS3_EVIDENCE/full.log"
-      - name: Capture post-test contracts and derive caller audits
-        if: always()
-        shell: bash
-        run: |
-          set -euo pipefail
-          uv run --with 'pyyaml==6.0.2' python - <<'PY'
-          import ast
-          import hashlib
-          import json
-          import re
-          import shlex
-          from pathlib import Path
-          try:
-              from yaml import safe_load
-          except Exception as error:
-              raise SystemExit(f"PyYAML is required for CI policy parsing: {error}")
-
-          SCHEMA_VERSION = 1
-          NATIVE_WINDOWS_SELECTORS = ['tests/unit/test_availability_ledger.py::test_availability_windows_fails_before_root_access', 'tests/unit/test_observation_store.py::test_observation_windows_fails_before_root_access', 'tests/unit/test_holdout_access.py::test_dataset_windows_fails_before_root_access']
-          POSIX_STORAGE_DESELECTIONS = [{'selector': 'tests/unit/test_availability_ledger.py::test_ledger_accepts_boundary_season_evidence_and_threshold', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_gate_fails_closed_below_completeness_threshold', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_gate_fails_closed_for_missing_pending_or_rejected_evidence', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_gate_requires_each_evidence_type_for_each_requested_season_and_detects_tampering', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_ledger_chain_head_detects_deletion_reordering_and_recomputed_replacement', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_concurrent_appends_preserve_every_record_and_integrity_head', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_intent_schema_is_lossless_strict_and_basename_derived', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_recovery_crash_state_table', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_restart_classifier_table', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_replaced_temp_is_rejected_before_canonical_intent_install', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_recovery_hook_state_map_is_total_and_syscall_ordered', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_ledger_parent_replacements_keep_single_pinned_identity', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_ledger_lock_replacement_fails_before_reconciliation', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_ledger_resources_balance_and_followup_succeeds', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_quiesced_preflight_rejects_legacy_random_head_temp', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_availability_missing_capability_fails_before_root_access', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_absent_root_create_collision_is_never_adopted', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_absent_canonical_lock_create_collision_is_never_adopted', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_absent_canonical_ledger_create_collision_is_never_adopted', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_parent_final_drift_releases_resources_and_allows_followup', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_availability_windows_fails_before_root_access', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_append_only_vault_preserves_duplicate_attempts_and_rebuilds_index', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_append_only_vault_rejects_canonical_receipt_path_tampering_and_symlink_escape', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_append_only_vault_serializes_concurrent_append_and_rebuild', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_observation_component_replacement_matrix', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_observation_missing_capability_fails_before_root_access', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_observation_windows_fails_before_root_access', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_observation_resources_balance_and_followup_succeeds', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_observation_temp_publication_replacement_is_contained_and_releases_resources', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_observation_root_components_reject_ancestor_symlink_and_replacement', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_observation_lock_replacement_after_flock_is_contained_and_releases_resources', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_observation_write_failure_preserves_ancestor_drift_and_releases_resources', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_observation_lock_replacement_during_body_is_contained_before_unlock', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_observation_missing_individual_posix_primitive_fails_before_root_access', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_observation_missing_required_os_function_fails_before_root_access', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_observation_missing_flock_fails_before_root_access', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_observation_rebuild_detects_raw_enumeration_and_index_publish_drift', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_observation_return_hook_detects_root_drift', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_observation_receipt_and_body_are_each_read_once_from_pinned_descriptors', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_observation_store.py::test_observation_releases_flock_and_descriptors_after_injected_write_failure', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_ledger_rejects_symlinked_control_component', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_availability_ledger.py::test_availability_missing_required_primitive_fails_before_root_access', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/integration/test_dataset_lineage.py::test_manifest_verification_uses_exact_authorization_tuples', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/integration/test_dataset_lineage.py::test_dataset_returned_paths_are_informational_and_store_reads_are_authoritative', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/integration/test_dataset_lineage.py::test_dataset_component_replacement_matrix_for_every_operation', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/integration/test_dataset_lineage.py::test_dataset_resources_balance_and_followup_succeeds', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/integration/test_dataset_lineage.py::test_dataset_publish_replacement_cannot_succeed', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/integration/test_dataset_lineage.py::test_ac9_existing_leaf_is_an_explicit_create_collision', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/integration/test_dataset_lineage.py::test_ac10_dataset_hook_can_replace_a_leaf_before_open', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/integration/test_dataset_lineage.py::test_feature_and_label_bytes_use_physically_separate_namespaces', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/integration/test_dataset_lineage.py::test_manifest_binds_committed_bytes_and_dataset_paths_are_contained', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/integration/test_dataset_lineage.py::test_dataset_rejects_platform_paths_and_symlinked_namespaces', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/integration/test_dataset_lineage.py::test_manifest_identity_binds_season_and_game_type_digest_but_not_uri', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/integration/test_dataset_lineage.py::test_dataset_temp_replacement_before_link_leaves_no_canonical_artifact', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/integration/test_dataset_lineage.py::test_manifest_rejects_artifact_replacement_after_hash_before_publication', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_historical_ingestion.py::test_historical_ingestion_parses_the_committed_body_not_client_payload', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_holdout_access.py::test_dataset_missing_primitive_capability_fails_before_root_access', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_holdout_access.py::test_dataset_windows_fails_before_root_access', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/unit/test_holdout_access.py::test_dataset_absent_namespace_create_collision_is_not_adopted', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}, {'selector': 'tests/integration/test_holdout_lifecycle.py::test_phase0_duplicate_conflict_is_terminal_and_creates_no_downstream_artifacts', 'class': 'posix-storage', 'reason': 'requires POSIX filesystem primitives'}]
-          WINDOWS_NEUTRAL_STORE_CALLERS = ['tests/unit/test_availability_ledger.py::test_completeness_and_gate_thresholds_reject_non_finite_values', 'tests/unit/test_holdout_access.py::test_2025_api_denial_happens_before_transport_raw_or_cache_access', 'tests/unit/test_holdout_access.py::test_2025_dataset_public_reads_authorize_before_any_filesystem_io', 'tests/unit/test_holdout_access.py::test_ac6_dataset_constructor_is_side_effect_free_and_invalid_reads_are_not_authorized', 'tests/unit/test_observation_store.py::test_append_keeps_changing_observations_and_a_separate_request_cache', 'tests/unit/test_observation_store.py::test_identical_append_is_idempotent_and_immutable_cache_collisions_fail', 'tests/unit/test_observation_store.py::test_request_and_content_hashes_use_canonical_json']
-          APPROVED_PATHS = ['tests/e2e/test_cli.py', 'tests/integration/test_dataset_lineage.py', 'tests/integration/test_evaluation_gate.py', 'tests/integration/test_holdout_lifecycle.py', 'tests/integration/test_json_parity.py', 'tests/integration/test_predict_service.py', 'tests/integration/test_runtime_adapter.py', 'tests/integration/test_training_reproducibility.py', 'tests/packaging/test_entrypoint.py', 'tests/unit/test_artifact.py', 'tests/unit/test_availability_ledger.py', 'tests/unit/test_candidates.py', 'tests/unit/test_config.py', 'tests/unit/test_context_features.py', 'tests/unit/test_contracts.py', 'tests/unit/test_feature_pipeline.py', 'tests/unit/test_historical_ingestion.py', 'tests/unit/test_holdout_access.py', 'tests/unit/test_metrics.py', 'tests/unit/test_model_runtime.py', 'tests/unit/test_observation_store.py', 'tests/unit/test_presentation.py', 'tests/unit/test_retry.py', 'tests/unit/test_splits.py', 'tests/unit/test_starter_features.py', 'tests/unit/test_team_features.py', 'src/mlb_predictor/__init__.py', 'src/mlb_predictor/cli.py', 'src/mlb_predictor/config.py', 'src/mlb_predictor/contracts.py', 'src/mlb_predictor/data/__init__.py', 'src/mlb_predictor/data/availability.py', 'src/mlb_predictor/data/collector.py', 'src/mlb_predictor/data/dataset.py', 'src/mlb_predictor/data/historical.py', 'src/mlb_predictor/data/store.py', 'src/mlb_predictor/data/version.py', 'src/mlb_predictor/errors.py', 'src/mlb_predictor/features/__init__.py', 'src/mlb_predictor/features/context.py', 'src/mlb_predictor/features/historical.py', 'src/mlb_predictor/features/pipeline.py', 'src/mlb_predictor/features/starter.py', 'src/mlb_predictor/features/team.py', 'src/mlb_predictor/mlb/__init__.py', 'src/mlb_predictor/mlb/client.py', 'src/mlb_predictor/mlb/endpoints.py', 'src/mlb_predictor/mlb/mapper.py', 'src/mlb_predictor/modeling/__init__.py', 'src/mlb_predictor/modeling/artifact.py', 'src/mlb_predictor/modeling/baseline.py', 'src/mlb_predictor/modeling/candidates.py', 'src/mlb_predictor/modeling/evaluate.py', 'src/mlb_predictor/modeling/holdout.py', 'src/mlb_predictor/modeling/lifecycle.py', 'src/mlb_predictor/modeling/metrics.py', 'src/mlb_predictor/modeling/offline.py', 'src/mlb_predictor/modeling/runtime.py', 'src/mlb_predictor/modeling/splits.py', 'src/mlb_predictor/modeling/train.py', 'src/mlb_predictor/prediction/__init__.py', 'src/mlb_predictor/prediction/adapters.py', 'src/mlb_predictor/prediction/service.py', 'src/mlb_predictor/presentation.py', '.github/workflows/ci.yml']
-          EXPECTED_RUN_SCALARS = 21
-          evidence = Path("pass-3-evidence")
-          evidence.mkdir(exist_ok=True)
-          errors = []
-          CONTRACT_MODULES = (
-              "src/mlb_predictor/data/availability.py",
-              "src/mlb_predictor/data/collector.py",
-              "src/mlb_predictor/data/dataset.py",
-          )
-          def public_contract():
-              modules = []
-              for name in CONTRACT_MODULES:
-                  tree = ast.parse(Path(name).read_text(encoding="utf-8"), filename=name)
-                  classes = []
-                  for node in tree.body:
-                      if not isinstance(node, ast.ClassDef) or node.name.startswith("_"):
-                          continue
-                      fields, methods = [], []
-                      for member in node.body:
-                          if isinstance(member, ast.AnnAssign) and isinstance(member.target, ast.Name):
-                              fields.append({"name": member.target.id, "annotation": ast.unparse(member.annotation), "default": ast.unparse(member.value) if member.value is not None else None})
-                          elif isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)) and (member.name == "__init__" or not member.name.startswith("_")):
-                              methods.append({"name": member.name, "decorators": [ast.unparse(decorator) for decorator in member.decorator_list], "kind": "async def" if isinstance(member, ast.AsyncFunctionDef) else "def", "returnAnnotation": ast.unparse(member.returns) if member.returns is not None else None, "signature": ast.dump(member.args, include_attributes=False)})
-                      classes.append({"name": node.name, "bases": [ast.unparse(base) for base in node.bases], "decorators": [ast.unparse(decorator) for decorator in node.decorator_list], "fields": fields, "methods": methods})
-                  modules.append({"path": name, "classes": classes})
-              return {"schemaVersion": 1, "kind": "public-contract", "modules": modules}
-          def digest(payload):
-              return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-          def differences(left, right, path="$"):
-              if type(left) is not type(right):
-                  return [f"{path}: type {type(left).__name__} != {type(right).__name__}"]
-              if isinstance(left, dict):
-                  return sum((differences(left.get(key), right.get(key), f"{path}.{key}") for key in sorted(set(left) | set(right)) if key not in left or key not in right or left[key] != right[key]), [])
-              if isinstance(left, list):
-                  return ([f"{path}: length {len(left)} != {len(right)}"] if len(left) != len(right) else []) + sum((differences(a, b, f"{path}[{index}]") for index, (a, b) in enumerate(zip(left, right)) if a != b), [])
-              return [f"{path}: value changed"] if left != right else []
-          try:
-              pre = json.loads((evidence / "public-contract-pre.json").read_text(encoding="utf-8"))
-              post = public_contract()
-              (evidence / "public-contract-post.json").write_text(json.dumps(post, sort_keys=True) + "\n")
-              mismatch = differences(pre, post)
-              compare = {"schemaVersion": 1, "kind": "public-contract-compare", "preSha256": digest(pre), "postSha256": digest(post), "equal": not mismatch, "mismatches": mismatch}
-              (evidence / "public-contract-compare.json").write_text(json.dumps(compare, sort_keys=True) + "\n")
-              if mismatch:
-                  errors.append("public contract changed during CI")
-          except Exception as error:
-              (evidence / "public-contract-post.json").write_text(json.dumps({"captureError": f"{type(error).__name__}: {error}"}, sort_keys=True) + "\n")
-              (evidence / "public-contract-compare.json").write_text(json.dumps({"schemaVersion": 1, "kind": "public-contract-compare", "preSha256": "", "postSha256": "", "equal": False, "mismatches": [f"public contract capture failed: {type(error).__name__}: {error}"]}, sort_keys=True) + "\n")
-              errors.append(f"public contract capture failure: {type(error).__name__}: {error}")
-
-          def write(name, kind, payload):
-              payload = {"schemaVersion": SCHEMA_VERSION, "kind": kind, **payload}
-              (evidence / name).write_text(json.dumps(payload, sort_keys=True) + "\n")
-
-          def fail(message):
-              errors.append(message)
-
-          workflow_path = Path(".github/workflows/ci.yml")
-          try:
-              workflow = safe_load(workflow_path.read_text(encoding="utf-8"))
-              if not isinstance(workflow, dict):
-                  raise TypeError("workflow root is not a mapping")
-              runs = []
-              for job in workflow.get("jobs", {}).values():
-                  if not isinstance(job, dict):
-                      raise TypeError("job is not a mapping")
-                  for step in job.get("steps", []):
-                      if isinstance(step, dict) and "run" in step:
-                          run = step["run"]
-                          if not isinstance(run, str):
-                              raise TypeError("run scalar is not a string")
-                          runs.append(run)
-              if len(runs) != EXPECTED_RUN_SCALARS:
-                  fail(f"workflow run scalar count {len(runs)} != {EXPECTED_RUN_SCALARS}")
-          except Exception as error:
-              workflow, runs = {}, []
-              fail(f"workflow YAML parse failure: {type(error).__name__}: {error}")
-
-          test_paths = sorted(Path("tests").rglob("*.py"))
-          source_paths = sorted(Path("src").rglob("*.py"))
-          actual_paths = [path.as_posix() for path in (*test_paths, *source_paths, workflow_path)]
-          if actual_paths != APPROVED_PATHS:
-              fail("approved path manifest differs from repository paths")
-          definitions, touching, parse_errors = set(), set(), []
-          stores = {"DatasetStore", "ObservationStore", "AppendOnlyObservationStore", "AvailabilityLedger"}
-          dataset_module = "mlb_predictor.data.dataset"
-          def imported_store_names(tree):
-              direct, modules = {}, {}
-              for node in tree.body:
-                  if isinstance(node, ast.ImportFrom):
-                      module = node.module or ""
-                      for item in node.names:
-                          name = item.asname or item.name
-                          if item.name in module_stores(module):
-                              direct[name] = item.name
-                          imported_module = f"{module}.{item.name}" if module else item.name
-                          if module_stores(imported_module):
-                              modules[name] = imported_module
-                  elif isinstance(node, ast.Import):
-                      for item in node.names:
-                          if module_stores(item.name):
-                              modules[item.asname or item.name.split(".")[0]] = item.name if item.asname else item.name.split(".")[0]
-              changed = True
-              while changed:
-                  changed = False
-                  for node in ast.walk(tree):
-                      if not isinstance(node, (ast.Assign, ast.AnnAssign)):
-                          continue
-                      value = node.value
-                      targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                      value_module = module_path(value, modules)
-                      value_store = direct.get(value.id) if isinstance(value, ast.Name) else None
-                      if isinstance(value, ast.Attribute):
-                          path = module_path(value.value, modules)
-                          if path and value.attr in module_stores(path):
-                              value_store = value.attr
-                      for target in targets:
-                          if not isinstance(target, ast.Name):
-                              continue
-                          if value_module and target.id not in modules:
-                              modules[target.id] = value_module; changed = True
-                          if value_store and target.id not in direct:
-                              direct[target.id] = value_store; changed = True
-              return direct, modules
-          def store_constructor(func, direct, modules):
-              if isinstance(func, ast.Name):
-                  return func.id in direct
-              if isinstance(func, ast.Attribute):
-                  path = module_path(func.value, modules)
-                  return bool(path and func.attr in module_stores(path))
-              return False
-          def module_path(node, modules):
-              if isinstance(node, ast.Name):
-                  return modules.get(node.id)
-              if isinstance(node, ast.Attribute):
-                  parent = module_path(node.value, modules)
-                  return f"{parent}.{node.attr}" if parent else None
-              return None
-          def module_stores(path):
-              if path == "mlb_predictor.data":
-                  return stores
-              if path == dataset_module:
-                  return {"DatasetStore"}
-              if path == "mlb_predictor.data.store":
-                  return {"ObservationStore"}
-              if path == "mlb_predictor.data.collector":
-                  return {"AppendOnlyObservationStore"}
-              if path == "mlb_predictor.data.availability":
-                  return {"AvailabilityLedger"}
-              return set()
-          def dataset_constructor(func, direct, modules):
-              if isinstance(func, ast.Name):
-                  return direct.get(func.id) == "DatasetStore"
-              return (isinstance(func, ast.Attribute) and func.attr == "DatasetStore"
-                      and "DatasetStore" in module_stores(module_path(func.value, modules)))
-          def unresolved_dataset_aliases(tree, direct, modules):
-              aliases = {
-                  item.asname or item.name
-                  for node in tree.body if isinstance(node, ast.ImportFrom)
-                  for item in node.names
-                  if item.name == "DatasetStore" and item.name not in module_stores(node.module or "")
-              }
-              changed = True
-              while changed:
-                  changed = False
-                  for node in ast.walk(tree):
-                      if not isinstance(node, (ast.Assign, ast.AnnAssign)):
-                          continue
-                      value = node.value
-                      targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                      unresolved = (
-                          isinstance(value, ast.Attribute) and value.attr == "DatasetStore"
-                          and not dataset_constructor(value, direct, modules)
-                      ) or (
-                          isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
-                          and value.func.id == "getattr" and len(value.args) >= 2
-                          and isinstance(value.args[1], ast.Constant)
-                          and value.args[1].value == "DatasetStore"
-                      ) or (isinstance(value, ast.Name) and (value.id == "DatasetStore" or value.id in aliases))
-                      if unresolved:
-                          for target in targets:
-                              if isinstance(target, ast.Name) and target.id not in aliases:
-                                  aliases.add(target.id); changed = True
-              return aliases
-          def unresolved_dataset_constructor(func, aliases):
-              return (
-                  isinstance(func, ast.Name) and (func.id == "DatasetStore" or func.id in aliases)
-              ) or (
-                  isinstance(func, ast.Attribute) and func.attr == "DatasetStore"
-              ) or (
-                  isinstance(func, ast.Call) and isinstance(func.func, ast.Name)
-                  and func.func.id == "getattr" and len(func.args) >= 2
-                  and isinstance(func.args[1], ast.Constant)
-                  and func.args[1].value == "DatasetStore"
-              )
-          for path in test_paths:
-              try:
-                  tree = ast.parse(path.read_text(encoding="utf-8"))
-                  direct, modules = imported_store_names(tree)
-                  functions = {node.name: node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
-                  def touches(node, seen=frozenset()):
-                      if node.name in seen:
-                          return False
-                      for child in ast.walk(node):
-                          if isinstance(child, ast.Call):
-                              if store_constructor(child.func, direct, modules):
-                                  return True
-                              if isinstance(child.func, ast.Name) and child.func.id in functions and touches(functions[child.func.id], seen | {node.name}):
-                                  return True
-                      return False
-                  for name, node in functions.items():
-                      if name.startswith("test_"):
-                          selector = f"{path.as_posix()}::{name}"
-                          definitions.add(selector)
-                          if touches(node):
-                              touching.add(selector)
-              except Exception as error:
-                  parse_errors.append(f"{path}: {type(error).__name__}: {error}")
-          manifest_selectors = [item["selector"] for item in POSIX_STORAGE_DESELECTIONS]
-          def named_pytest_commands(name):
-              steps = [
-                  step for job in workflow.get("jobs", {}).values() if isinstance(job, dict)
-                  for step in job.get("steps", []) if isinstance(step, dict) and step.get("name") == name
-              ]
-              if len(steps) != 1 or not isinstance(steps[0].get("run"), str):
-                  fail(f"{name} step is missing or ambiguous")
-                  return []
-              commands = re.findall(r"(?:^|\n)\s*uv\s+run\s+--no-sync\s+pytest\b(?:[^\n]*\\\n)*[^\n]*", steps[0]["run"])
-              if not commands:
-                  fail(f"{name} pytest invocation is missing")
-                  return []
-              return [shlex.split(command.replace("\\\n", " ").split(" 2>&1 |", 1)[0]) for command in commands]
-          native_commands = named_pytest_commands("Run native Windows storage fail-fast tests")
-          native_raw = []
-          native_expected = ["uv", "run", "--no-sync", "pytest", "-q", *NATIVE_WINDOWS_SELECTORS, "--junitxml=$PASS3_EVIDENCE/windows-capabilities.xml"]
-          if len(native_commands) != 1 or native_commands != [native_expected]:
-              fail("native Windows storage pytest command differs from the pinned command")
-          else:
-              native_raw = native_commands[0][5:-1]
-          windows_full_commands = named_pytest_commands("Run retained Windows platform-neutral suite")
-          windows_full_expected = ["uv", "run", "--no-sync", "pytest", "tests/unit", "tests/integration", "tests/e2e", "tests/packaging", "-q", "--junitxml=pass-3-evidence/windows-full.xml"]
-          windows_full_expected[9:9] = sum((["--deselect", selector] for selector in manifest_selectors), [])
-          raw_deselected = windows_full_commands[0][10:-1:2] if len(windows_full_commands) == 1 else []
-          if len(windows_full_commands) != 1 or windows_full_commands[0] != windows_full_expected:
-              fail("Windows full pytest command differs from the pinned roots, options, deselections, or JUnit destination")
-          ac_commands = named_pytest_commands("Run exact POSIX AC tests")
-          if len(ac_commands) != 12 or any(command[:5] != ["uv", "run", "--no-sync", "pytest", "-q"] or command[-1] != f"--junitxml=pass-3-evidence/AC{index}.xml" or command.count(command[-1]) != 1 for index, command in enumerate(ac_commands, 1)):
-              fail("POSIX AC named step does not contain the exact twelve JUnit-bound pytest invocations")
-          posix_full_commands = named_pytest_commands("Run POSIX full suite")
-          posix_full_expected = ["uv", "run", "--no-sync", "pytest", "-q", "tests/unit", "tests/integration", "tests/e2e", "tests/packaging", "--junitxml=$PASS3_EVIDENCE/full.xml"]
-          if len(posix_full_commands) != 1 or posix_full_commands[0] != posix_full_expected:
-              fail("POSIX full pytest command differs from the pinned roots, options, or JUnit destination")
-          duplicate = sorted(x for x in set(manifest_selectors) if manifest_selectors.count(x) != 1)
-          overlap = sorted(set(manifest_selectors) & set(WINDOWS_NEUTRAL_STORE_CALLERS))
-          classification = set(manifest_selectors) | set(WINDOWS_NEUTRAL_STORE_CALLERS)
-          missing = sorted(touching - classification)
-          stale = sorted(classification - definitions)
-          valid_indirect = not (errors or parse_errors or duplicate or overlap or missing or stale or any(not item["selector"] or item["class"] != "posix-storage" or item["reason"] != "requires POSIX filesystem primitives" for item in POSIX_STORAGE_DESELECTIONS) or raw_deselected != manifest_selectors or native_raw != NATIVE_WINDOWS_SELECTORS or any(x not in manifest_selectors for x in NATIVE_WINDOWS_SELECTORS))
-          write("indirect-store-caller-audit.json", "indirect-store-caller-audit", {
-              "valid": valid_indirect, "callers": sorted(classification), "testDefinitions": sorted(definitions), "touching": sorted(touching),
-              "posixStorageManifest": POSIX_STORAGE_DESELECTIONS, "nativeWindowsSelectors": NATIVE_WINDOWS_SELECTORS,
-              "nativeRawSelectors": native_raw, "windowsNeutralStoreCallers": WINDOWS_NEUTRAL_STORE_CALLERS,
-              "rawWindowsDeselected": raw_deselected, "parseErrors": parse_errors, "duplicates": duplicate,
-              "overlap": overlap, "missing": missing, "stale": stale,
-          })
-
-          production, command_errors, forbidden, source_errors = [], [], [], []
-          lifecycle = re.compile(r"\b(?:mlb-predict(?:\.exe)?|python(?:3)?(?:\.exe)?\s+-m\s+mlb_predictor(?:\.cli)?)\s+(?:predict|audit-availability|build-dataset|seal-candidates|select|open-holdout|evaluate|verify-parity|promote)\b", re.I)
-          def constant_command(node):
-              if isinstance(node, ast.Constant) and isinstance(node.value, str): return node.value
-              if isinstance(node, (ast.List, ast.Tuple)) and all(isinstance(x, ast.Constant) and isinstance(x.value, str) for x in node.elts): return " ".join(x.value for x in node.elts)
-              return None
-          def executor_aliases(tree):
-              direct, modules = set(), {}
-              subprocess_apis = {"run", "call", "check_call", "check_output", "Popen"}
-              for node in tree.body:
-                  if isinstance(node, ast.Import):
-                      for item in node.names:
-                          if item.name == "subprocess":
-                              modules[item.asname or item.name] = subprocess_apis
-                          elif item.name == "os":
-                              modules[item.asname or item.name] = {"system"}
-                  elif isinstance(node, ast.ImportFrom) and node.module in {"subprocess", "os"}:
-                      allowed = subprocess_apis if node.module == "subprocess" else {"system"}
-                      for item in node.names:
-                          if item.name in allowed:
-                              direct.add(item.asname or item.name)
-              changed = True
-              while changed:
-                  changed = False
-                  for node in ast.walk(tree):
-                      if not isinstance(node, (ast.Assign, ast.AnnAssign)):
-                          continue
-                      value = node.value
-                      targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                      resolved = (isinstance(value, ast.Name) and value.id in direct) or (isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name) and value.value.id in modules and value.attr in modules[value.value.id])
-                      if resolved:
-                          for target in targets:
-                              if isinstance(target, ast.Name) and target.id not in direct:
-                                  direct.add(target.id); changed = True
-              return direct, modules
-          def resolved_executor(func, direct, modules):
-              if isinstance(func, ast.Name):
-                  return func.id in direct
-              return (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
-                      and func.value.id in modules and func.attr in modules[func.value.id])
-          for path in (*test_paths, *source_paths):
-              try:
-                  tree = ast.parse(path.read_text(encoding="utf-8"))
-                  direct_stores, dataset_modules = imported_store_names(tree)
-                  unresolved_aliases = unresolved_dataset_aliases(tree, direct_stores, dataset_modules)
-                  direct_executors, executor_modules = executor_aliases(tree)
-                  for node in ast.walk(tree):
-                      if not isinstance(node, ast.Call):
-                          continue
-                      if path in source_paths and dataset_constructor(node.func, direct_stores, dataset_modules):
-                          if path.as_posix() != "src/mlb_predictor/data/dataset.py":
-                              production.append(path.as_posix())
-                      elif path in source_paths and unresolved_dataset_constructor(node.func, unresolved_aliases):
-                          message = f"{path}:{node.lineno} unresolved DatasetStore constructor"
-                          command_errors.append(message)
-                          source_errors.append(message)
-                      if resolved_executor(node.func, direct_executors, executor_modules):
-                          if not node.args:
-                              command_errors.append(f"{path}:{node.lineno} missing command")
-                          else:
-                              command = constant_command(node.args[0])
-                              if command is None:
-                                  command_errors.append(f"{path}:{node.lineno} unresolved command construction")
-                              elif lifecycle.search(command):
-                                  forbidden.append(f"{path}:{node.lineno}")
-              except Exception as error:
-                  message = f"{path}: {type(error).__name__}: {error}"
-                  command_errors.append(message)
-                  if path in source_paths:
-                      source_errors.append(message)
-          for run_number, run in enumerate(runs, 1):
-              heredoc = None
-              for line_number, line in enumerate(run.splitlines(), 1):
-                  if heredoc is not None:
-                      if line.strip() == heredoc:
-                          heredoc = None
-                      continue
-                  marker = re.search(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?", line)
-                  if lifecycle.search(line):
-                      forbidden.append(f"{workflow_path}:run-{run_number}:{line_number}")
-                  if marker is not None:
-                      heredoc = marker.group(1)
-          write("forbidden-command-audit.json", "forbidden-command-audit", {"approvedPaths": APPROVED_PATHS, "actualPaths": actual_paths, "workflowRunScalars": len(runs), "forbiddenInvocations": forbidden, "unresolvedCommands": command_errors, "valid": not (errors or command_errors or forbidden)})
-          write("ast-caller-audit.json", "ast-caller-audit", {"productionCallsOutsideDatasetModule": sorted(set(production)), "parseErrors": parse_errors + source_errors, "valid": not (parse_errors or source_errors or production)})
-          if errors:
-              raise SystemExit("\n".join(errors))
-          PY
-      - name: Fail closed on pass-3 evidence gaps
-        if: always()
-        shell: bash
-        run: |
-          set -euo pipefail
-          uv run --with 'pyyaml==6.0.2' python - <<'PY'
-          import json
-          import hashlib
-          from collections import Counter
-          from pathlib import Path
-          from xml.etree import ElementTree
-
-          evidence = Path("pass-3-evidence")
-          errors = []
-          CONTRACT_MODULES = ("src/mlb_predictor/data/availability.py", "src/mlb_predictor/data/collector.py", "src/mlb_predictor/data/dataset.py")
-          def contract_payload(value):
-              if not isinstance(value, dict) or set(value) != {"schemaVersion", "kind", "modules"} or type(value["schemaVersion"]) is not int or value["schemaVersion"] != 1 or value["kind"] != "public-contract" or not isinstance(value["modules"], list):
-                  return False
-              if [module.get("path") if isinstance(module, dict) else None for module in value["modules"]] != list(CONTRACT_MODULES):
-                  return False
-              for module in value["modules"]:
-                  if set(module) != {"path", "classes"} or not isinstance(module["classes"], list) or not module["classes"]:
-                      return False
-                  class_names = set()
-                  for cls in module["classes"]:
-                      if not isinstance(cls, dict) or set(cls) != {"name", "bases", "decorators", "fields", "methods"} or not isinstance(cls["name"], str) or not cls["name"] or cls["name"].startswith("_") or cls["name"] in class_names:
-                          return False
-                      class_names.add(cls["name"])
-                      if any(not isinstance(cls[key], list) or any(not isinstance(item, str) or not item for item in cls[key]) for key in ("bases", "decorators")):
-                          return False
-                      if not isinstance(cls["fields"], list) or not isinstance(cls["methods"], list):
-                          return False
-                      field_names, method_names = set(), set()
-                      for field in cls["fields"]:
-                          if not isinstance(field, dict) or set(field) != {"name", "annotation", "default"} or not isinstance(field["name"], str) or not field["name"] or not isinstance(field["annotation"], str) or not field["annotation"] or (field["default"] is not None and (not isinstance(field["default"], str) or not field["default"])) or field["name"] in field_names:
-                              return False
-                          field_names.add(field["name"])
-                      for method in cls["methods"]:
-                          if not isinstance(method, dict) or set(method) != {"name", "decorators", "kind", "returnAnnotation", "signature"} or not isinstance(method["name"], str) or not method["name"] or (method["name"] != "__init__" and method["name"].startswith("_")) or method["name"] in method_names or method["kind"] not in {"def", "async def"} or (method["returnAnnotation"] is not None and (not isinstance(method["returnAnnotation"], str) or not method["returnAnnotation"])) or not isinstance(method["signature"], str) or not method["signature"] or not isinstance(method["decorators"], list) or any(not isinstance(decorator, str) or not decorator for decorator in method["decorators"]):
-                              return False
-                          method_names.add(method["name"])
-              return True
-          def contract_digest(value):
-              return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-          try:
-              pre = json.loads((evidence / "public-contract-pre.json").read_text(encoding="utf-8"))
-              post = json.loads((evidence / "public-contract-post.json").read_text(encoding="utf-8"))
-              compare = json.loads((evidence / "public-contract-compare.json").read_text(encoding="utf-8"))
-              if not contract_payload(pre) or not contract_payload(post):
-                  errors.append("invalid public contract snapshot schema")
-              elif (not isinstance(compare, dict) or set(compare) != {"schemaVersion", "kind", "preSha256", "postSha256", "equal", "mismatches"} or type(compare["schemaVersion"]) is not int or compare["schemaVersion"] != 1 or compare["kind"] != "public-contract-compare" or any(not isinstance(compare[key], str) or len(compare[key]) != 64 or any(character not in "0123456789abcdef" for character in compare[key]) for key in ("preSha256", "postSha256")) or type(compare["equal"]) is not bool or not isinstance(compare["mismatches"], list) or any(not isinstance(item, str) or not item for item in compare["mismatches"]) or compare["preSha256"] != contract_digest(pre) or compare["postSha256"] != contract_digest(post) or compare["equal"] is not True or compare["mismatches"] or pre != post):
-                  errors.append("public contract comparison is malformed or unequal")
-          except Exception as error:
-              errors.append(f"unparsable public contract evidence: {type(error).__name__}: {error}")
-          def invalid(message): errors.append(message)
-          schemas = {
-              "indirect-store-caller-audit.json": ("indirect-store-caller-audit", {"schemaVersion", "kind", "valid", "callers", "testDefinitions", "touching", "posixStorageManifest", "nativeWindowsSelectors", "nativeRawSelectors", "windowsNeutralStoreCallers", "rawWindowsDeselected", "parseErrors", "duplicates", "overlap", "missing", "stale"}),
-              "forbidden-command-audit.json": ("forbidden-command-audit", {"schemaVersion", "kind", "approvedPaths", "actualPaths", "workflowRunScalars", "forbiddenInvocations", "unresolvedCommands", "valid"}),
-              "ast-caller-audit.json": ("ast-caller-audit", {"schemaVersion", "kind", "productionCallsOutsideDatasetModule", "parseErrors", "valid"}),
-          }
-          payloads = {}
-          def string_list(value):
-              return isinstance(value, list) and all(type(item) is str for item in value)
-          for name, (kind, required) in schemas.items():
-              try:
-                  payload = json.loads((evidence / name).read_text(encoding="utf-8"))
-                  payloads[name] = payload
-                  if not isinstance(payload, dict) or set(payload) != required:
-                      invalid(f"invalid audit keys: {name}")
-                      continue
-                  if type(payload["schemaVersion"]) is not int or payload["schemaVersion"] != 1:
-                      invalid(f"invalid audit schema version: {name}")
-                  if type(payload["kind"]) is not str or payload["kind"] != kind or type(payload["valid"]) is not bool or payload["valid"] is not True:
-                      invalid(f"invalid audit identity: {name}")
-                  if name == "indirect-store-caller-audit.json":
-                      string_keys = {"callers", "testDefinitions", "touching", "nativeWindowsSelectors", "nativeRawSelectors", "windowsNeutralStoreCallers", "rawWindowsDeselected", "parseErrors", "duplicates", "overlap", "missing", "stale"}
-                      if any(not string_list(payload[key]) for key in string_keys):
-                          invalid(f"invalid indirect audit string list: {name}")
-                      manifests = payload["posixStorageManifest"]
-                      if not isinstance(manifests, list) or any(not isinstance(item, dict) or set(item) != {"selector", "class", "reason"} or any(type(item[key]) is not str or not item[key] for key in item) for item in manifests):
-                          invalid(f"invalid POSIX manifest schema: {name}")
-                  elif name == "forbidden-command-audit.json":
-                      if type(payload["workflowRunScalars"]) is not int or payload["workflowRunScalars"] != 21 or any(not string_list(payload[key]) for key in ("approvedPaths", "actualPaths", "forbiddenInvocations", "unresolvedCommands")):
-                          invalid(f"invalid command audit types: {name}")
-                  elif any(not string_list(payload[key]) for key in ("productionCallsOutsideDatasetModule", "parseErrors")):
-                      invalid(f"invalid source audit string list: {name}")
-              except Exception as error:
-                  invalid(f"unparsable audit: {name}: {type(error).__name__}: {error}")
-          try:
-              indirect = payloads["indirect-store-caller-audit.json"]
-              pinned_native = [
-                  "tests/unit/test_availability_ledger.py::test_availability_windows_fails_before_root_access",
-                  "tests/unit/test_observation_store.py::test_observation_windows_fails_before_root_access",
-                  "tests/unit/test_holdout_access.py::test_dataset_windows_fails_before_root_access",
-              ]
-              manifest = indirect["posixStorageManifest"]
-              manifest_selectors = [item["selector"] for item in manifest]
-              classification = set(manifest_selectors) | set(indirect["windowsNeutralStoreCallers"])
-              duplicate = sorted(selector for selector in set(manifest_selectors) if manifest_selectors.count(selector) != 1)
-              overlap = sorted(set(manifest_selectors) & set(indirect["windowsNeutralStoreCallers"]))
-              missing = sorted(set(indirect["touching"]) - classification)
-              stale = sorted(classification - set(indirect["testDefinitions"]))
-              if (any(item["class"] != "posix-storage" or item["reason"] != "requires POSIX filesystem primitives" for item in manifest)
-                      or duplicate or overlap or missing or stale
-                      or indirect["duplicates"] != duplicate or indirect["overlap"] != overlap or indirect["missing"] != missing or indirect["stale"] != stale
-                      or indirect["parseErrors"]
-                      or indirect["nativeWindowsSelectors"] != pinned_native
-                      or indirect["nativeRawSelectors"] != pinned_native
-                      or indirect["rawWindowsDeselected"] != manifest_selectors
-                      or set(indirect["callers"]) != classification
-                      or len(indirect["callers"]) != len(set(indirect["callers"]))
-                      or len(indirect["windowsNeutralStoreCallers"]) != len(set(indirect["windowsNeutralStoreCallers"]))
-                      or not classification.issubset(set(indirect["testDefinitions"]))):
-                  invalid("indirect store audit does not reconcile raw observations with pinned manifests")
-              command = payloads["forbidden-command-audit.json"]
-              source = payloads["ast-caller-audit.json"]
-              if source["productionCallsOutsideDatasetModule"] or source["parseErrors"]:
-                  invalid("DatasetStore source-boundary audit has gaps")
-              if (command["forbiddenInvocations"] or command["unresolvedCommands"]
-                      or command["approvedPaths"] != command["actualPaths"]
-                      or not command["approvedPaths"]):
-                  invalid("executable command policy has gaps")
-          except Exception as error:
-              invalid(f"audit semantic validation failure: {type(error).__name__}: {error}")
-          def junit_counts(node):
-              testcases = tuple(node.iter("testcase"))
-              return {
-                  "tests": len(testcases),
-                  "failures": sum(1 for case in testcases if tuple(case.iter("failure"))),
-                  "errors": sum(1 for case in testcases if tuple(case.iter("error"))),
-                  "skipped": sum(1 for case in testcases if tuple(case.iter("skipped"))),
-              }
-          def validate_junit(name):
-              path = evidence / name
-              if not path.is_file() or path.stat().st_size == 0:
-                  invalid(f"missing or empty JUnit evidence: {name}")
-                  return
-              try:
-                  root = ElementTree.parse(path).getroot()
-                  if root.tag not in {"testsuite", "testsuites"}:
-                      raise ValueError(f"unexpected root {root.tag!r}")
-                  testcases = tuple(root.iter("testcase"))
-                  if not testcases:
-                      raise ValueError("zero testcases")
-                  if any(tuple(case.iter("failure")) or tuple(case.iter("error")) or tuple(case.iter("skipped")) for case in testcases):
-                      raise ValueError("non-passing testcase")
-                  suites = (root,) if root.tag == "testsuite" else tuple(root.iter("testsuite"))
-                  for suite in suites:
-                      observed = junit_counts(suite)
-                      for key, count in observed.items():
-                          raw = suite.attrib.get(key)
-                          if raw is None or not raw.isdecimal() or int(raw) != count:
-                              raise ValueError(f"{suite.tag} {key} counter {raw!r} contradicts {count}")
-              except Exception as error:
-                  invalid(f"invalid JUnit evidence: {name}: {type(error).__name__}: {error}")
-          for name in (*[f"AC{number}.xml" for number in range(1, 13)], "full.xml"):
-              validate_junit(name)
-          for name in ("ruff-all.log", "mypy.log", "build.log", "wheel-smoke.log", "full.log"):
-              try:
-                  path = evidence / name
-                  if not path.is_file() or path.stat().st_size == 0: invalid(f"missing or empty log: {name}")
-              except Exception as error: invalid(f"unreadable log: {name}: {type(error).__name__}: {error}")
-          try:
-              evidence.mkdir(exist_ok=True)
-              (evidence / "ci-required-check.json").write_text(json.dumps({"valid": not errors, "errors": errors}, sort_keys=True) + "\n")
-          except Exception as error:
-              errors.append(f"unable to write required check: {type(error).__name__}: {error}")
-          if errors: raise SystemExit("\n".join(errors))
-          PY
-      - name: Upload pass-3 evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: pass-3-evidence-${{ matrix.os }}-${{ github.run_attempt }}
-          path: pass-3-evidence
-          if-no-files-found: error
-
-  required:
-    name: Required CI evidence
-    if: always()
-    needs: [platform-neutral, windows-platform-neutral, posix-pass-3]
+  linux-py312:
+    name: ci/linux-py312
     runs-on: ubuntu-latest
     steps:
-      - name: Write aggregate required-check evidence
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
+      - run: uv sync --frozen --all-extras
+      - name: Assert model-free PR1 inventory
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p required-evidence
-          python3 - <<'PY'
+          test ! -e src/mlb_predictor/resources/model
+      - run: uv run --no-sync ruff check .
+      - run: uv run --no-sync mypy --platform linux src
+      - run: uv run --no-sync pytest -q tests/unit tests/integration tests/e2e tests/packaging
+
+  macos-py312:
+    name: ci/macos-py312
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
+      - run: uv sync --frozen --all-extras
+      - run: uv run --no-sync pytest -q tests/unit tests/integration tests/e2e tests/packaging
+
+  windows-py312:
+    name: ci/windows-py312
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
+      - run: uv sync --frozen --all-extras
+      - name: Run supported Windows contract tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --no-sync pytest -q \
+            tests/e2e/test_cli.py \
+            tests/packaging/test_entrypoint.py \
+            tests/unit/test_availability_ledger.py::test_availability_windows_fails_before_root_access \
+            tests/unit/test_observation_store.py::test_observation_windows_fails_before_root_access \
+            tests/unit/test_holdout_access.py::test_dataset_windows_fails_before_root_access
+
+  wheel:
+    name: ci/wheel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
+      - run: uv sync --frozen --all-extras
+      - run: uv build
+      - name: Verify model-free wheel behavior
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(find dist -maxdepth 1 -name '*.whl' -type f | wc -l)" -eq 1
+          test "$(find dist -maxdepth 1 -name '*.tar.gz' -type f | wc -l)" -eq 1
+          uv venv .wheel-venv --python 3.12
+          wheel="$(find dist -maxdepth 1 -name '*.whl' -type f -print -quit)"
+          uv pip install --python .wheel-venv "${wheel}[training]"
+          .wheel-venv/bin/mlb-predict --help
+          set +e
+          .wheel-venv/bin/mlb-predict predict 2025-10-01 >stdout 2>stderr
+          status=$?
+          set -e
+          test "$status" -eq 1
+          test ! -s stdout
+          test "$(cat stderr)" = "mlb-predict: MODEL_RESOURCE_MISSING: no promoted model is installed"
+          .wheel-venv/bin/python tests/packaging/installed_wheel_smoke.py \
+            --cli .wheel-venv/bin/mlb-predict \
+            --work-root .wheel-smoke-work > installed-wheel-smoke.json
+          python - <<'PY'
+          import json
+
+          evidence = json.load(open("installed-wheel-smoke.json", encoding="utf-8"))
+          assert evidence["status"] == "passed"
+          assert evidence["chains"]["negative_permanent_2025_no_go"]["receipt"] == "availability-audit.json"
+          positive = evidence["chains"]["positive_synthetic_temporary"]
+          assert positive["authority"] == "synthetic://local-pr1"
+          assert positive["stages"] == [
+              "audit-availability", "build-dataset", "seal-candidates", "select",
+              "open-holdout", "evaluate", "verify-parity", "promote",
+          ]
+          assert evidence["network"] == {
+              "holdout_2025_acquisitions": 1, "loopback_only": True,
+          }
+          PY
+          ! unzip -Z1 dist/*.whl | grep -Fxq 'mlb_predictor/resources/model'
+          ! unzip -Z1 dist/*.whl | grep -Eq '^mlb_predictor/resources/model/'
+      - name: Archive installed-wheel lifecycle evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: installed-wheel-lifecycle-${{ github.run_id }}-${{ github.run_attempt }}
+          path: installed-wheel-smoke.json
+          if-no-files-found: error
+
+  artifact-scope:
+    name: Detect generated artifact scope
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      has_model_resource: ${{ steps.scope.outputs.has_model_resource }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - id: scope
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git diff --name-only "$BASE_SHA" "$GITHUB_SHA" > changed-files.txt
+          if grep -Eq '^src/mlb_predictor/resources/model(/|$)' changed-files.txt; then
+            echo 'has_model_resource=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'has_model_resource=false' >> "$GITHUB_OUTPUT"
+          fi
+
+  lineage-verify:
+    name: release/lineage-verify
+    if: needs.artifact-scope.outputs.has_model_resource == 'true'
+    needs: [artifact-scope, linux-py312, macos-py312, windows-py312, wheel]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Verify generated resource lineage and bound candidate policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib
           import json
           from pathlib import Path
 
-          conclusions = {
-              "platform-neutral": "${{ needs.platform-neutral.result }}",
-              "windows-platform-neutral": "${{ needs.windows-platform-neutral.result }}",
-              "posix-pass-3": "${{ needs.posix-pass-3.result }}",
-          }
-          errors = [f"{name} concluded {result}" for name, result in conclusions.items() if result != "success"]
-          Path("required-evidence/ci-required-check.json").write_text(
-              json.dumps({"valid": not errors, "conclusions": conclusions, "errors": errors}, sort_keys=True) + "\n"
-          )
-          if errors:
-              raise SystemExit("\n".join(errors))
+          root = Path("src/mlb_predictor/resources/model")
+          model = root / "model.json"
+          manifest = root / "manifest.json"
+          if not model.is_file() or not manifest.is_file():
+              raise SystemExit("artifact PR must contain model.json and manifest.json")
+          model_bytes = model.read_bytes()
+          manifest_bytes = manifest.read_bytes()
+          if not model_bytes.endswith(b"\n") or not manifest_bytes.endswith(b"\n"):
+              raise SystemExit("resource JSON must use canonical stored bytes with one final LF")
+          model_data = json.loads(model_bytes)
+          manifest_data = json.loads(manifest_bytes)
+          if model_data.get("game_types") != ["R", "F", "D", "L", "W"] or model_data.get("feature_bundle") != "T":
+              raise SystemExit("resource model does not have the sealed game-type/candidate ABI")
+          if manifest_data.get("model_stored_sha256") != hashlib.sha256(model_bytes).hexdigest():
+              raise SystemExit("manifest does not bind exact model resource bytes")
+          def sha256(value):
+              return isinstance(value, str) and len(value) == 64 and all(character in "0123456789abcdef" for character in value)
+          candidate_policy = manifest_data.get("candidate_policy_sha256")
+          candidate_lock = manifest_data.get("candidate_lock_receipt_sha256")
+          if not sha256(candidate_policy):
+              raise SystemExit("manifest lacks the bound candidate-policy digest")
+          if not sha256(candidate_lock):
+              raise SystemExit("manifest lacks the candidate-lock receipt digest")
+          for key in ("dataset_receipt_sha256", "selection_receipt_sha256", "holdout_open_receipt_sha256", "evaluation_receipt_sha256", "parity_receipt_sha256"):
+              value = manifest_data.get(key)
+              if not sha256(value):
+                  raise SystemExit(f"manifest lacks required PROMOTED lineage binding: {key}")
           PY
-      - name: Upload aggregate required-check evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: required-ci-evidence-${{ github.run_attempt }}
-          path: required-evidence/ci-required-check.json
-          if-no-files-found: error

@@ -439,9 +439,7 @@ class AvailabilityLedger:
 
     @contextmanager
     def _locked_parent(self, *, exclusive: bool):
-        with self._thread_lock, self._locked_parent_unserialized(
-            exclusive=exclusive
-        ) as parent:
+        with self._thread_lock, self._locked_parent_unserialized(exclusive=exclusive) as parent:
             yield parent
 
     @contextmanager

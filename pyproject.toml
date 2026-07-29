@@ -31,6 +31,7 @@ mlb-predict = "mlb_predictor.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mlb_predictor"]
+artifacts = ["src/mlb_predictor/resources/**"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

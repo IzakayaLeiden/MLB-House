@@ -159,17 +159,25 @@ def export_canonical_model(
     """Return the runtime JSON document for this exact final fit."""
     from .runtime import model_document
 
+    training_contract_sha256 = sha256(
+        canonical_json_bytes(
+            {
+                "feature_names": list(model.feature_order),
+                "schema_sha256": schema_hash,
+                "package_sha256": package_hash,
+                "refit_rowset_sha256": model.refit_rows.rowset_sha256,
+                "game_type_contract_sha256": game_type_contract_hash,
+            }
+        )
+    ).hexdigest()
     return model_document(
-        feature_order=model.feature_order,
-        imputation=model.imputation,
-        mean=model.mean,
-        scale=model.scale,
+        feature_names=model.feature_order,
+        imputation_values=model.imputation,
+        scaler_mean=model.mean,
+        scaler_scale=model.scale,
         coefficients=model.coefficients,
         intercept=model.intercept,
-        schema_hash=schema_hash,
-        package_hash=package_hash,
-        refit_rowset_sha256=model.refit_rows.rowset_sha256,
-        game_type_contract_hash=game_type_contract_hash,
+        training_contract_sha256=training_contract_sha256,
     )
 
 
